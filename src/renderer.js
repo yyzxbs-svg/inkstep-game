@@ -193,11 +193,15 @@
       this.aiBeacon = null;
 
       this.time = 0;
+      this.hitstopClock = 0;
       this.lastFrameTs = 0;
       this.hitstopRemaining = 0;
       this.shakeMag = 0;
       this.shakeTime = 0;
       this.shakeDuration = 0.16;
+      this.camKickX = 0;
+      this.camKickY = 0;
+      this.screenFlash = null;
 
       this.sprites = {};
       this.whiteSprites = {};
@@ -209,6 +213,11 @@
       this.ripples = [];
       this.particles = [];
       this.popups = [];
+      this.bursts = [];
+      this.afterimages = [];
+      this.decals = [];
+      this.projectiles = [];
+      this.geysers = [];
       this.ambientLeaves = this._createAmbientLeaves(18);
       this.fireflies = this._createFireflies(14);
       this.activeTelegraphFlash = null;
@@ -436,6 +445,9 @@
         falling: false,
         fallT: 0,
         hitFlash: 0,
+        squashX: 1,
+        squashY: 1,
+        jitterMag: 0,
         bumpX: 0,
         bumpY: 0,
         bumpT: 1,
@@ -463,31 +475,60 @@
       if (validActions !== undefined) this.validActions = validActions;
     }
 
+    _tilePan(gx, gy) {
+      const c = this.tileCenter(gx, gy, 0);
+      const norm = (c.x - this.logicalW * 0.5) / Math.max(180, this.logicalW * 0.36);
+      return Math.max(-0.62, Math.min(0.62, norm));
+    }
+
     triggerShake(mag = 5, duration = 0.16) {
       this.shakeMag = Math.max(this.shakeMag, mag);
-      this.shakeTime = duration;
-      this.shakeDuration = duration;
+      this.shakeTime = Math.max(this.shakeTime, duration);
+      this.shakeDuration = Math.max(this.shakeDuration, duration);
+    }
+
+    triggerCameraKick(fromGx, fromGy, toGx, toGy, mag = 8) {
+      const a = this.tileCenter(fromGx, fromGy, 0);
+      const b = this.tileCenter(toGx, toGy, 0);
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const len = Math.hypot(dx, dy) || 1;
+      this.camKickX = Math.max(-16, Math.min(16, this.camKickX + (dx / len) * mag));
+      this.camKickY = Math.max(-12, Math.min(12, this.camKickY + (dy / len) * mag * 0.72));
+    }
+
+    triggerScreenFlash(color = '#FFF4D4', alpha = 0.22, maxLife = 0.14, mode = 'full') {
+      this.screenFlash = { color, alpha, life: 0, maxLife, mode };
     }
 
     triggerHitstop(duration = 0.045) {
       this.hitstopRemaining = Math.max(this.hitstopRemaining, duration);
     }
 
-    spawnParticles(gx, gy, count, color, speed = 120, sizeRange = [2.2, 5.2], zStart = 20) {
+    spawnParticles(gx, gy, count, color, speed = 120, sizeRange = [2.2, 5.2], zStart = 20, shape = 'circle') {
       const c = this.tileCenter(gx, gy, zStart);
+      const floorY = this.tileCenter(gx, gy, 0).y + 4;
       for (let i = 0; i < count; i++) {
         const angle = Math.random() * Math.PI * 2;
-        const spd = speed * (0.35 + Math.random() * 0.85);
+        const spd = speed * (0.38 + Math.random() * 0.88);
+        const isSoul = shape === 'soul';
+        const isSpark = shape === 'spark';
         this.particles.push({
           x: c.x + (Math.random() - 0.5) * 14,
           y: c.y + (Math.random() - 0.5) * 10,
-          vx: Math.cos(angle) * spd,
-          vy: Math.sin(angle) * spd * 0.65 - (50 + Math.random() * 75),
-          gravity: 265,
+          vx: Math.cos(angle) * spd * (isSoul ? 0.35 : 1.0),
+          vy: isSoul
+            ? -(48 + Math.random() * 68)
+            : Math.sin(angle) * spd * 0.62 - (isSpark ? 72 + Math.random() * 95 : 48 + Math.random() * 72),
+          gravity: isSoul ? -28 : isSpark ? 340 : 270,
+          floorY,
           r: sizeRange[0] + Math.random() * (sizeRange[1] - sizeRange[0]),
           color,
+          shape,
+          rot: Math.random() * Math.PI * 2,
+          spin: (Math.random() - 0.5) * 11,
           life: 0,
-          maxLife: 0.3 + Math.random() * 0.26,
+          maxLife: isSoul ? 0.55 + Math.random() * 0.35 : 0.28 + Math.random() * 0.26,
         });
       }
     }
@@ -505,10 +546,74 @@
       });
     }
 
-    spawnSlash(fromGx, fromGy, toGx, toGy, color = PALETTE.vermilion, width = 10, z = 34) {
+    spawnSlash(fromGx, fromGy, toGx, toGy, color = PALETTE.vermilion, width = 12, z = 36, opts = {}) {
       const a = this.tileCenter(fromGx, fromGy, z);
       const b = this.tileCenter(toGx, toGy, z);
+      const baseAngle = Math.atan2(b.y - a.y, b.x - a.x);
+      const dist = Math.max(46, Math.hypot(b.x - a.x, b.y - a.y));
+
+      if (opts.style === 'cross') {
+        // Dramatic Xianzhou dual-arc X-slash centered on impact tile for Empowered Strike!
+        const cx = b.x;
+        const cy = b.y - 6;
+        const rad = Math.max(this.tw * 0.96, 52);
+        this.slashes.push({
+          kind: 'crescent',
+          cx,
+          cy,
+          radius: rad,
+          startAngle: baseAngle - 1.35,
+          endAngle: baseAngle + 1.25,
+          color,
+          coreColor: '#FFFDF5',
+          inkColor: '#1F1814',
+          width: width * 1.12,
+          life: 0,
+          maxLife: 0.34,
+        });
+        this.slashes.push({
+          kind: 'crescent',
+          cx: cx + 2,
+          cy: cy - 2,
+          radius: rad * 0.92,
+          startAngle: baseAngle + Math.PI - 1.2,
+          endAngle: baseAngle + Math.PI + 1.15,
+          color: opts.secondaryColor || PALETTE.vermilionBright,
+          coreColor: '#FFFDF5',
+          inkColor: '#1F1814',
+          width: width * 0.85,
+          life: -0.045,
+          maxLife: 0.32,
+        });
+        return;
+      }
+
+      if (opts.style === 'arc') {
+        // Crisp curved calligraphy crescent blade sweeping across the target
+        const cx = a.x * 0.22 + b.x * 0.78;
+        const cy = a.y * 0.22 + b.y * 0.78 - 6;
+        const rad = Math.max(this.tw * 0.82, Math.min(dist * 0.85, 68));
+        const flip = opts.flip ? -1 : 1;
+        this.slashes.push({
+          kind: 'crescent',
+          cx,
+          cy,
+          radius: rad,
+          startAngle: baseAngle - 1.18 * flip,
+          endAngle: baseAngle + 1.12 * flip,
+          color,
+          coreColor: '#FFFDF8',
+          inkColor: '#1E1A17',
+          width,
+          life: 0,
+          maxLife: 0.27,
+        });
+        return;
+      }
+
+      // Piercing streak slash (for Dash / Ray sweeps)
       this.slashes.push({
+        kind: 'streak',
         x1: a.x,
         y1: a.y,
         x2: b.x,
@@ -516,19 +621,100 @@
         color,
         width,
         life: 0,
-        maxLife: 0.28,
+        maxLife: opts.maxLife || 0.29,
       });
     }
 
-    spawnRipple(gx, gy, maxRadius, color = PALETTE.inkDeep, z = 2) {
+    spawnStarburst(gx, gy, color = '#FFF5D6', radius = 34, spikes = 4, z = 40) {
+      const c = this.tileCenter(gx, gy, z);
+      this.bursts.push({
+        x: c.x,
+        y: c.y,
+        color,
+        radius,
+        spikes,
+        angle: (Math.random() - 0.5) * 0.45,
+        life: 0,
+        maxLife: 0.19,
+      });
+    }
+
+    spawnAfterimages(unit, fromGx, fromGy, toGx, toGy, count = 4, tint = '#47C9A6') {
+      if (!unit) return;
+      const spriteKey = unit.id === 'player' ? 'hero' : unit.isAlly ? (unit.sprite || 'striker') : unit.type;
+      const vis = this.unitVisuals.get(unit.id);
+      const facing = vis ? vis.facing : 1;
+      for (let k = 0; k < count; k++) {
+        const u = k / Math.max(1, count);
+        const gx = fromGx + (toGx - fromGx) * u;
+        const gy = fromGy + (toGy - fromGy) * u;
+        const z = Math.sin(u * Math.PI) * 20;
+        this.afterimages.push({
+          gx,
+          gy,
+          z,
+          spriteKey,
+          heightRatio: getSpriteHeightRatio(unit),
+          facing,
+          tint,
+          life: -k * 0.022,
+          maxLife: 0.28,
+        });
+      }
+    }
+
+    spawnDecal(gx, gy, kind = 'ink', color = 'rgba(26, 22, 20, 0.42)', radius = 0.52, maxLife = 2.6) {
+      this.decals.push({
+        gx,
+        gy,
+        kind,
+        color,
+        radius,
+        seed: Math.random() * 100,
+        life: 0,
+        maxLife,
+      });
+      if (this.decals.length > 18) this.decals.shift();
+    }
+
+    spawnProjectile(fromGx, fromGy, toGx, toGy, color = '#47C9A6', coreColor = '#F4FFF9', maxLife = 0.14, z = 38) {
+      const a = this.tileCenter(fromGx, fromGy, z);
+      const b = this.tileCenter(toGx, toGy, z);
+      this.projectiles.push({
+        x1: a.x,
+        y1: a.y,
+        x2: b.x,
+        y2: b.y,
+        color,
+        coreColor,
+        life: 0,
+        maxLife,
+      });
+    }
+
+    spawnGeyser(gx, gy, color = '#1A4549', foamColor = '#DDF4F0') {
+      const c = this.tileCenter(gx, gy, -2);
+      this.geysers.push({
+        x: c.x,
+        y: c.y,
+        color,
+        foamColor,
+        maxH: this.tw * 1.45,
+        life: 0,
+        maxLife: 0.42,
+      });
+    }
+
+    spawnRipple(gx, gy, maxRadius, color = PALETTE.inkDeep, z = 2, lineWidth = 4.5) {
       const c = this.tileCenter(gx, gy, z);
       this.ripples.push({
         x: c.x,
         y: c.y,
         maxRadius,
         color,
+        lineWidth,
         life: 0,
-        maxLife: 0.36,
+        maxLife: 0.38,
       });
     }
 
@@ -598,48 +784,87 @@
           this.displayState.player.x = ev.toX;
           this.displayState.player.y = ev.toY;
           this._animateUnitSlide('player', ev.toX, ev.toY, 0.14, 15);
-          this.audio.playMove();
-          this.spawnParticles(ev.toX, ev.toY, 6, 'rgba(130, 120, 105, 0.55)', 60, [1.5, 3.2], 4);
-          await this._delay(130);
+          this.audio.playMove(this._tilePan(ev.toX, ev.toY));
+          this.spawnParticles(ev.toX, ev.toY, 6, 'rgba(130, 120, 105, 0.55)', 60, [1.6, 3.4], 4, 'ink');
+          await this._delay(128);
         } else if (ev.type === 'player_guard') {
           this.displayState.player.shield = ev.shield;
-          this.audio.playGuard();
-          this.spawnRipple(ev.x, ev.y, this.tw * 1.15, PALETTE.jade, 8);
+          this.audio.playGuard(this._tilePan(ev.x, ev.y));
+          this.spawnDecal(ev.x, ev.y, 'rune', 'rgba(71, 201, 166, 0.52)', 0.62, 1.8);
+          this.spawnRipple(ev.x, ev.y, this.tw * 1.25, PALETTE.jadeBright, 8, 4);
+          this.spawnRipple(ev.x, ev.y, this.tw * 0.86, '#D9FFF4', 14, 2.5);
+          this.spawnParticles(ev.x, ev.y, 12, '#7AF0CE', 85, [2.0, 4.2], 24, 'soul');
           this.spawnPopup(ev.x, ev.y, `护盾 +${ev.shield}`, PALETTE.jade, 1.08, 86);
           await this._delay(160);
         } else if (ev.type === 'player_strike') {
+          const pan = this._tilePan(ev.toX, ev.toY);
           this._animateUnitBump('player', ev.dx, ev.dy);
           if (ev.empowered) {
-            this.spawnSlash(ev.fromX, ev.fromY, ev.toX, ev.toY, PALETTE.goldBright, 16, 42);
-            this.spawnSlash(ev.fromX, ev.fromY, ev.toX, ev.toY, PALETTE.vermilionBright, 9, 36);
-            this.spawnRipple(ev.toX, ev.toY, this.tw * 1.5, PALETTE.goldBright, 14);
-            this.triggerShake(7.5, 0.18);
-            this.triggerHitstop(0.055);
-            this.audio.playStrike();
-            this.audio.playFriendlyFire();
-            this.spawnParticles(ev.toX, ev.toY, 20, PALETTE.goldBright, 175, [2.5, 5.8], 38);
-            this.spawnPopup(ev.toX, ev.toY, '破势斩!', PALETTE.goldBright, 1.24, 102);
+            this.spawnAfterimages(this.displayState.player, ev.fromX, ev.fromY, ev.toX, ev.toY, 2, '#F6CF75');
+            this.spawnSlash(ev.fromX, ev.fromY, ev.toX, ev.toY, PALETTE.goldBright, 17, 42, {
+              style: 'cross',
+              secondaryColor: PALETTE.vermilionBright,
+            });
+            this.spawnStarburst(ev.toX, ev.toY, '#FFF6CC', 54, 8, 44);
+            this.spawnDecal(ev.toX, ev.toY, 'crack', 'rgba(34, 26, 22, 0.5)', 0.62, 3.0);
+            this.spawnRipple(ev.toX, ev.toY, this.tw * 1.65, PALETTE.goldBright, 12, 5.5);
+            this.spawnRipple(ev.toX, ev.toY, this.tw * 1.15, '#FFF8DF', 16, 3.0);
+            this.triggerCameraKick(ev.fromX, ev.fromY, ev.toX, ev.toY, 11);
+            this.triggerShake(8.5, 0.2);
+            this.triggerScreenFlash('#FFE9A8', 0.24, 0.14, 'full');
+            this.triggerHitstop(0.072);
+            if (typeof this.audio.playEmpoweredStrike === 'function') {
+              this.audio.playEmpoweredStrike(pan);
+            } else {
+              this.audio.playStrike(pan);
+              this.audio.playFriendlyFire(pan);
+            }
+            this.spawnParticles(ev.toX, ev.toY, 20, PALETTE.goldBright, 220, [2.6, 5.6], 38, 'spark');
+            this.spawnParticles(ev.toX, ev.toY, 10, '#1E1916', 145, [2.8, 5.8], 32, 'ink');
+            this.spawnPopup(ev.toX, ev.toY, '破势斩!', PALETTE.goldBright, 1.3, 104);
           } else {
-            this.spawnSlash(ev.fromX, ev.fromY, ev.toX, ev.toY, PALETTE.vermilion, 11, 38);
-            this.audio.playStrike();
-            this.spawnParticles(ev.toX, ev.toY, 12, PALETTE.vermilion, 145, [2, 5], 34);
+            this.spawnSlash(ev.fromX, ev.fromY, ev.toX, ev.toY, PALETTE.vermilionBright, 13, 38, {
+              style: 'arc',
+              flip: (ev.toX + ev.toY) % 2 === 0,
+            });
+            this.spawnStarburst(ev.toX, ev.toY, '#FFE7D4', 34, 4, 38);
+            this.spawnDecal(ev.toX, ev.toY, 'ink', 'rgba(26, 22, 20, 0.34)', 0.44, 2.2);
+            this.triggerCameraKick(ev.fromX, ev.fromY, ev.toX, ev.toY, 5.5);
+            this.triggerHitstop(0.032);
+            this.audio.playStrike(pan);
+            this.spawnParticles(ev.toX, ev.toY, 12, PALETTE.vermilionBright, 175, [2.2, 4.8], 34, 'spark');
+            this.spawnParticles(ev.toX, ev.toY, 7, '#1F1B18', 115, [2.4, 4.8], 28, 'ink');
           }
-          await this._delay(ev.empowered ? 115 : 95);
+          await this._delay(ev.empowered ? 125 : 95);
         } else if (ev.type === 'player_dash') {
+          const pan = this._tilePan(ev.toX, ev.toY);
+          this.spawnAfterimages(this.displayState.player, ev.fromX, ev.fromY, ev.toX, ev.toY, 4, '#47C9A6');
           this.displayState.player.x = ev.toX;
           this.displayState.player.y = ev.toY;
           this._animateUnitSlide('player', ev.toX, ev.toY, 0.16, 26);
-          this.spawnSlash(ev.fromX, ev.fromY, ev.toX, ev.toY, PALETTE.vermilion, 14, 40);
-          this.audio.playDash();
-          this.spawnParticles(ev.toX, ev.toY, 14, PALETTE.inkDeep, 125, [2, 5], 18);
+          this.spawnSlash(ev.fromX, ev.fromY, ev.toX, ev.toY, PALETTE.vermilionBright, 14, 40, { style: 'streak' });
+          this.spawnSlash(ev.fromX, ev.fromY, ev.toX, ev.toY, '#7AF0CE', 6, 44, { style: 'streak', maxLife: 0.24 });
+          this.spawnRipple(ev.toX, ev.toY, this.tw * 0.95, '#7AF0CE', 4, 3.2);
+          this.triggerCameraKick(ev.fromX, ev.fromY, ev.toX, ev.toY, 7);
+          this.audio.playDash(pan);
+          this.spawnParticles(ev.toX, ev.toY, 12, '#7AF0CE', 160, [2.0, 4.4], 20, 'spark');
+          this.spawnParticles(ev.toX, ev.toY, 9, PALETTE.inkDeep, 120, [2.2, 5.0], 18, 'ink');
           await this._delay(155);
         } else if (ev.type === 'player_pulse') {
-          this.audio.playPulse();
-          this.triggerShake(6, 0.16);
-          this.spawnRipple(ev.x, ev.y, this.tw * 2.15, PALETTE.inkDeep, 6);
-          this.spawnRipple(ev.x, ev.y, this.tw * 1.55, PALETTE.vermilion, 12);
-          this.spawnParticles(ev.x, ev.y, 18, PALETTE.inkDeep, 175, [2.2, 5.2], 24);
-          await this._delay(100);
+          const pan = this._tilePan(ev.x, ev.y);
+          this.audio.playPulse(pan);
+          this.triggerShake(8.2, 0.2);
+          this.triggerHitstop(0.046);
+          this.triggerScreenFlash('#F5E6C8', 0.16, 0.12, 'full');
+          this.spawnDecal(ev.x, ev.y, 'rune', 'rgba(216, 56, 40, 0.45)', 0.95, 2.4);
+          this.spawnDecal(ev.x, ev.y, 'crack', 'rgba(28, 24, 21, 0.46)', 0.85, 3.0);
+          this.spawnRipple(ev.x, ev.y, this.tw * 2.35, PALETTE.inkDeep, 6, 6);
+          this.spawnRipple(ev.x, ev.y, this.tw * 1.7, PALETTE.vermilionBright, 12, 4.2);
+          this.spawnRipple(ev.x, ev.y, this.tw * 1.15, PALETTE.goldBright, 18, 2.8);
+          this.spawnStarburst(ev.x, ev.y, '#FFE5B4', 44, 8, 28);
+          this.spawnParticles(ev.x, ev.y, 16, PALETTE.goldBright, 200, [2.2, 4.8], 26, 'spark');
+          this.spawnParticles(ev.x, ev.y, 12, '#6A6156', 165, [3.2, 6.0], 18, 'shard');
+          await this._delay(110);
         } else if (ev.type === 'push_move') {
           const u = this._findDisplayUnit(ev.targetId);
           if (u) {
@@ -650,30 +875,49 @@
           const keepFacing = vis ? vis.facing : 1;
           this._animateUnitSlide(ev.targetId, ev.toX, ev.toY, 0.11, 10);
           if (vis) vis.facing = keepFacing;
+          this.spawnParticles(ev.toX, ev.toY, 5, 'rgba(138, 126, 108, 0.5)', 75, [1.8, 3.5], 6, 'ink');
           await this._delay(75);
         } else if (ev.type === 'slam') {
+          const pan = this._tilePan(ev.x, ev.y);
           this._animateUnitBump(ev.targetId, ev.dx, ev.dy);
-          this.audio.playSlam();
-          this.triggerShake(6.5, 0.16);
-          this.spawnParticles(ev.x, ev.y, 14, PALETTE.gold, 145, [2.4, 5.4], 32);
-          this.spawnPopup(ev.x, ev.y, `撞击 -${ev.dmg}`, PALETTE.gold, 1.1, 86);
-          await this._delay(90);
-        } else if (ev.type === 'abyss_resist') {
-          this._animateUnitBump(ev.targetId, ev.abyssX - ev.x, ev.abyssY - ev.y);
-          this.audio.playSlam();
+          this.audio.playSlam(pan);
+          this.triggerCameraKick(ev.x - (ev.dx || 0), ev.y - (ev.dy || 0), ev.x, ev.y, 8.5);
           this.triggerShake(7.5, 0.18);
-          this.spawnParticles(ev.x, ev.y, 16, PALETTE.gold, 155, [2.5, 5.5], 40);
-          this.spawnPopup(ev.x, ev.y, `霸体抗渊 -${ev.dmg}`, PALETTE.gold, 1.08, 104);
+          this.triggerHitstop(0.044);
+          this.spawnStarburst(ev.x, ev.y, '#FFE6A8', 38, 6, 36);
+          this.spawnDecal(ev.x, ev.y, 'crack', 'rgba(32, 26, 22, 0.48)', 0.56, 2.8);
+          this.spawnRipple(ev.x, ev.y, this.tw * 1.15, PALETTE.goldBright, 8, 4.2);
+          this.spawnParticles(ev.x, ev.y, 12, PALETTE.goldBright, 185, [2.2, 4.8], 32, 'spark');
+          this.spawnParticles(ev.x, ev.y, 10, '#786D5F', 155, [3.2, 6.2], 26, 'shard');
+          this.spawnPopup(ev.x, ev.y, `撞击 -${ev.dmg}`, PALETTE.gold, 1.12, 86);
+          await this._delay(95);
+        } else if (ev.type === 'abyss_resist') {
+          const pan = this._tilePan(ev.x, ev.y);
+          this._animateUnitBump(ev.targetId, ev.abyssX - ev.x, ev.abyssY - ev.y);
+          this.audio.playSlam(pan);
+          this.triggerShake(8, 0.19);
+          this.triggerHitstop(0.046);
+          this.spawnStarburst(ev.x, ev.y, '#FFE39E', 40, 6, 40);
+          this.spawnParticles(ev.x, ev.y, 14, PALETTE.goldBright, 175, [2.4, 5.2], 40, 'spark');
+          this.spawnParticles(ev.x, ev.y, 9, '#6C6256', 145, [3.2, 5.8], 30, 'shard');
+          this.spawnPopup(ev.x, ev.y, `霸体抗渊 -${ev.dmg}`, PALETTE.gold, 1.1, 104);
           await this._delay(110);
         } else if (ev.type === 'collision') {
+          const pan = this._tilePan(ev.x, ev.y);
           this._animateUnitBump(ev.unitId, ev.dx, ev.dy);
-          this.audio.playSlam();
-          this.triggerShake(7, 0.16);
-          this.spawnRipple(ev.x, ev.y, this.tw * 1.1, PALETTE.gold, 10);
-          this.spawnParticles(ev.x, ev.y, 15, PALETTE.gold, 150, [2.4, 5.2], 32);
-          this.spawnPopup(ev.x, ev.y, `相撞 -${ev.dmg}`, PALETTE.gold, 1.1, 88);
+          this.audio.playSlam(pan);
+          this.triggerCameraKick(ev.x - (ev.dx || 0), ev.y - (ev.dy || 0), ev.x, ev.y, 8);
+          this.triggerShake(7.8, 0.18);
+          this.triggerHitstop(0.044);
+          this.spawnStarburst(ev.x, ev.y, '#FFE7AC', 40, 6, 36);
+          this.spawnDecal(ev.x, ev.y, 'crack', 'rgba(32, 26, 22, 0.44)', 0.54, 2.6);
+          this.spawnRipple(ev.x, ev.y, this.tw * 1.25, PALETTE.goldBright, 10, 4.2);
+          this.spawnParticles(ev.x, ev.y, 14, PALETTE.goldBright, 185, [2.4, 5.0], 32, 'spark');
+          this.spawnParticles(ev.x, ev.y, 9, '#766A5D', 150, [3.0, 5.8], 26, 'shard');
+          this.spawnPopup(ev.x, ev.y, `相撞 -${ev.dmg}`, PALETTE.gold, 1.12, 88);
           await this._delay(95);
         } else if (ev.type === 'abyss_drop') {
+          const pan = this._tilePan(ev.x, ev.y);
           const vis = this.unitVisuals.get(ev.targetId);
           if (vis) {
             vis.falling = true;
@@ -684,71 +928,105 @@
             vis.toY = ev.y;
             vis.moveT = 1;
           }
-          this.audio.playAbyss();
+          this.audio.playAbyss(pan);
           this.triggerHitstop(0.05);
-          this.spawnRipple(ev.x, ev.y, this.tw * 1.15, '#DDF4F0', -2);
-          this.spawnParticles(ev.x, ev.y, 16, '#DDF4F0', 115, [2.2, 5], 6);
-          this.spawnPopup(ev.x, ev.y, '坠渊!', PALETTE.vermilion, 1.24, 48);
+          this.spawnGeyser(ev.x, ev.y, '#19474C', '#E4FAF6');
+          this.spawnRipple(ev.x, ev.y, this.tw * 1.35, '#DDF4F0', -2, 4.5);
+          this.spawnRipple(ev.x, ev.y, this.tw * 0.88, '#66B9B4', -1, 3.0);
+          this.spawnParticles(ev.x, ev.y, 14, '#DDF4F0', 135, [2.4, 5.2], 8, 'ink');
+          this.spawnParticles(ev.x, ev.y, 10, '#1C484D', 120, [2.8, 5.8], 10, 'ink');
+          this.spawnPopup(ev.x, ev.y, '坠渊!', PALETTE.vermilion, 1.26, 48);
           await this._delay(220);
           const u = this._findDisplayUnit(ev.targetId);
           if (u) u.hp = 0;
         } else if (ev.type === 'block') {
+          const pan = this._tilePan(ev.x, ev.y);
           const u = this._findDisplayUnit(ev.targetId);
           if (u) u.shield = Math.max(0, u.shield - ev.amount);
-          this.audio.playBlock();
-          this.spawnRipple(ev.x, ev.y, this.tw * 1.05, PALETTE.jade, 16);
+          this.audio.playBlock(pan);
+          this.triggerHitstop(0.036);
+          this.spawnStarburst(ev.x, ev.y, '#B4FFE8', 36, 4, 38);
+          this.spawnRipple(ev.x, ev.y, this.tw * 1.18, PALETTE.jadeBright, 16, 4.2);
+          this.spawnParticles(ev.x, ev.y, 10, '#8CF5D5', 160, [2.5, 5.2], 34, 'shard');
           this.spawnPopup(ev.x, ev.y, `格挡 ${ev.amount}`, PALETTE.jade, 1.12, 86);
-          await this._delay(85);
+          await this._delay(88);
         } else if (ev.type === 'damage') {
+          const pan = this._tilePan(ev.x, ev.y);
           const u = this._findDisplayUnit(ev.targetId);
           if (u) u.hp = Math.max(0, u.hp - ev.amount);
           const vis = this.unitVisuals.get(ev.targetId);
           if (vis) {
             vis.hitFlash = 1;
-            vis.tilt = (vis.facing || 1) * -0.18;
+            vis.squashX = 1.24;
+            vis.squashY = 0.78;
+            vis.jitterMag = 5.5;
+            vis.tilt = (vis.facing || 1) * -0.2;
           }
           if (ev.targetId === 'player') {
-            this.audio.playPlayerHit();
-            this.triggerShake(8, 0.18);
-            this.spawnParticles(ev.x, ev.y, 13, PALETTE.vermilion, 135, [2.2, 5], 34);
-            this.spawnPopup(ev.x, ev.y, `-${ev.amount}`, PALETTE.vermilion, 1.24, 88);
+            this.audio.playPlayerHit(pan);
+            this.triggerShake(9, 0.2);
+            this.triggerHitstop(0.048);
+            this.triggerScreenFlash('#D83828', 0.34, 0.2, 'vignette');
+            this.spawnStarburst(ev.x, ev.y, '#FFABA0', 38, 6, 36);
+            this.spawnParticles(ev.x, ev.y, 14, PALETTE.vermilionBright, 165, [2.2, 4.8], 34, 'spark');
+            this.spawnPopup(ev.x, ev.y, `-${ev.amount}`, PALETTE.vermilion, 1.26, 88);
           } else {
             if (ev.friendlyFire) {
-              this.audio.playFriendlyFire();
-              this.spawnPopup(ev.x, ev.y, `误伤 -${ev.amount}`, PALETTE.gold, 1.2, 90);
+              this.audio.playFriendlyFire(pan);
+              this.spawnStarburst(ev.x, ev.y, '#FFF2B8', 42, 6, 40);
+              this.spawnPopup(ev.x, ev.y, `误伤 -${ev.amount}`, PALETTE.gold, 1.22, 90);
             } else {
-              this.spawnPopup(ev.x, ev.y, `-${ev.amount}`, PALETTE.vermilion, 1.1, 86);
+              this.spawnPopup(ev.x, ev.y, `-${ev.amount}`, PALETTE.vermilion, 1.12, 86);
             }
-            this.spawnParticles(ev.x, ev.y, 10, ev.friendlyFire ? PALETTE.gold : PALETTE.inkDeep, 125, [2, 4.8], 34);
+            this.spawnParticles(ev.x, ev.y, 10, ev.friendlyFire ? PALETTE.goldBright : PALETTE.vermilionBright, 155, [2.0, 4.6], 34, 'spark');
+            this.spawnParticles(ev.x, ev.y, 7, PALETTE.inkDeep, 115, [2.4, 5.0], 30, 'ink');
           }
-          await this._delay(75);
+          await this._delay(78);
         } else if (ev.type === 'kill') {
+          const pan = this._tilePan(ev.x, ev.y);
           killCombo++;
-          this.audio.playKill(killCombo - 1);
-          this.triggerHitstop(0.05);
-          this.spawnParticles(ev.x, ev.y, 20, PALETTE.inkDeep, 165, [2.5, 6], 34);
+          this.audio.playKill(killCombo - 1, pan);
+          this.triggerHitstop(0.056);
+          this.triggerScreenFlash(ev.friendlyFire ? '#FFEAA8' : '#F8F2E4', 0.16, 0.12, 'full');
+          this.spawnStarburst(ev.x, ev.y, ev.friendlyFire ? '#FFF1B2' : '#FFF8EA', 46, 8, 38);
+          this.spawnDecal(ev.x, ev.y, 'ink', 'rgba(22, 18, 16, 0.48)', 0.64, 3.2);
+          this.spawnRipple(ev.x, ev.y, this.tw * 1.35, ev.friendlyFire ? PALETTE.goldBright : PALETTE.inkDeep, 8, 4);
+          this.spawnParticles(ev.x, ev.y, 16, PALETTE.inkDeep, 175, [2.6, 6.2], 32, 'ink');
+          this.spawnParticles(ev.x, ev.y, 12, ev.friendlyFire ? PALETTE.goldBright : '#B2F5E0', 110, [2.2, 4.4], 36, 'soul');
           if (ev.friendlyFire) {
-            this.spawnPopup(ev.x, ev.y, '诱杀!', PALETTE.gold, 1.28, 104);
+            this.spawnPopup(ev.x, ev.y, '诱杀!', PALETTE.goldBright, 1.32, 104);
           }
           const u = this._findDisplayUnit(ev.targetId);
           if (u) u.hp = 0;
-          await this._delay(85);
+          await this._delay(92);
         } else if (ev.type === 'enemy_attack') {
+          const pan = this._tilePan(ev.fromX, ev.fromY);
           this.activeTelegraphFlash = { tiles: ev.tiles, alpha: 1 };
           if (ev.pattern === 'detonate') {
-            this.audio.playExplosion();
-            this.triggerShake(8.5, 0.22);
-            this.spawnRipple(ev.fromX, ev.fromY, this.tw * 2.2, PALETTE.vermilion, 10);
-            this.spawnParticles(ev.fromX, ev.fromY, 26, '#FF6B3D', 190, [2.5, 6.2], 30);
+            this.audio.playExplosion(pan);
+            this.triggerShake(10.5, 0.26);
+            this.triggerHitstop(0.064);
+            this.triggerScreenFlash('#FF6B3D', 0.34, 0.22, 'vignette');
+            this.spawnDecal(ev.fromX, ev.fromY, 'scorch', 'rgba(28, 18, 14, 0.62)', 1.1, 3.6);
+            this.spawnStarburst(ev.fromX, ev.fromY, '#FFE3A0', 64, 8, 36);
+            this.spawnRipple(ev.fromX, ev.fromY, this.tw * 2.45, PALETTE.vermilionBright, 10, 6);
+            this.spawnRipple(ev.fromX, ev.fromY, this.tw * 1.65, '#FFD37A', 16, 4);
+            this.spawnParticles(ev.fromX, ev.fromY, 26, '#FF7D3B', 240, [2.6, 5.8], 30, 'spark');
+            this.spawnParticles(ev.fromX, ev.fromY, 14, '#594D46', 180, [3.4, 6.8], 24, 'shard');
           } else {
-            this.audio.playEnemyAttack();
+            this.audio.playEnemyAttack(pan);
             this._animateUnitBump(ev.enemyId, ev.dx || 0, ev.dy || 0);
             if (ev.tiles.length > 0) {
               const last = ev.tiles[ev.tiles.length - 1];
-              this.spawnSlash(ev.fromX, ev.fromY, last.x, last.y, PALETTE.vermilionBright, ev.pattern === 'ray' ? 5 : 10, 36);
+              if (ev.pattern === 'ray') {
+                this.spawnProjectile(ev.fromX, ev.fromY, last.x, last.y, PALETTE.vermilionBright, '#FFF4E6', 0.13, 38);
+                this.spawnStarburst(last.x, last.y, '#FFB09B', 28, 4, 38);
+              } else {
+                this.spawnSlash(ev.fromX, ev.fromY, last.x, last.y, PALETTE.vermilionBright, 11, 36, { style: 'arc' });
+              }
             }
           }
-          await this._delay(125);
+          await this._delay(128);
           this.activeTelegraphFlash = null;
         } else if (ev.type === 'cinder_self_destruct') {
           const u = this._findDisplayUnit(ev.enemyId);
@@ -761,21 +1039,37 @@
             u.y = ev.toY;
           }
           this._animateUnitSlide(ev.allyId, ev.toX, ev.toY, 0.13, 12);
-          this.audio.playMove();
+          this.audio.playMove(this._tilePan(ev.toX, ev.toY));
           await this._delay(90);
         } else if (ev.type === 'ally_attack') {
+          const pan = this._tilePan(ev.toX, ev.toY);
           this._animateUnitBump(ev.allyId, ev.dx || 0, ev.dy || 0);
-          this.spawnSlash(ev.fromX, ev.fromY, ev.toX, ev.toY, '#47C9A6', ev.pattern === 'ray' ? 6 : 11, 36);
-          this.audio.playStrike();
-          this.spawnParticles(ev.toX, ev.toY, 12, '#47C9A6', 135, [2, 4.8], 34);
-          await this._delay(100);
+          if (ev.pattern === 'ray') {
+            if (typeof this.audio.playAllyBow === 'function') this.audio.playAllyBow(pan);
+            else this.audio.playStrike(pan);
+            this.spawnProjectile(ev.fromX, ev.fromY, ev.toX, ev.toY, '#47C9A6', '#ECFFF9', 0.13, 38);
+            this.spawnStarburst(ev.toX, ev.toY, '#B8FFF0', 34, 4, 38);
+          } else {
+            if (typeof this.audio.playAllySlash === 'function') this.audio.playAllySlash(pan);
+            else this.audio.playStrike(pan);
+            this.spawnSlash(ev.fromX, ev.fromY, ev.toX, ev.toY, '#47C9A6', 12, 36, { style: 'arc' });
+            this.spawnStarburst(ev.toX, ev.toY, '#B8FFF0', 34, 4, 38);
+          }
+          this.spawnParticles(ev.toX, ev.toY, 12, '#6CE8C6', 165, [2.0, 4.4], 34, 'spark');
+          await this._delay(105);
         } else if (ev.type === 'synergy_trigger') {
+          const pan = this._tilePan(ev.x, ev.y);
           const pInfo = C.PATHS && C.PATHS[ev.path];
           const col = pInfo ? pInfo.color : PALETTE.goldBright;
           const label = pInfo ? `${pInfo.short}共鸣!` : '命途共鸣!';
-          this.spawnRipple(ev.x, ev.y, this.tw * 1.45, col, 12);
-          this.spawnPopup(ev.x, ev.y, label, col, 1.15, 96);
-          await this._delay(70);
+          if (typeof this.audio.playSynergy === 'function') this.audio.playSynergy(pan);
+          this.spawnDecal(ev.x, ev.y, 'rune', col, 0.78, 2.0);
+          this.spawnRipple(ev.x, ev.y, this.tw * 1.6, col, 12, 4.5);
+          this.spawnStarburst(ev.x, ev.y, col, 42, 6, 44);
+          this.spawnParticles(ev.x, ev.y, 12, col, 95, [2.2, 4.6], 30, 'soul');
+          this.triggerScreenFlash(col, 0.12, 0.14, 'full');
+          this.spawnPopup(ev.x, ev.y, label, col, 1.18, 96);
+          await this._delay(75);
         } else if (ev.type === 'enemy_move') {
           const u = this._findDisplayUnit(ev.enemyId);
           if (u) {
@@ -783,10 +1077,11 @@
             u.y = ev.toY;
           }
           this._animateUnitSlide(ev.enemyId, ev.toX, ev.toY, 0.12, 11);
-          this.audio.playMove();
+          this.audio.playMove(this._tilePan(ev.toX, ev.toY));
           await this._delay(80);
         } else if (ev.type === 'heal') {
-          this.audio.playGuard();
+          this.audio.playGuard(this._tilePan(ev.x, ev.y));
+          this.spawnParticles(ev.x, ev.y, 10, '#7AF0CE', 80, [2.0, 4.2], 26, 'soul');
           this.spawnPopup(ev.x, ev.y, `回春 +${ev.amount}`, PALETTE.jade, 1.15, 90);
           await this._delay(90);
         } else if (ev.type === 'floor_clear') {
@@ -806,6 +1101,12 @@
     }
 
     update(dt) {
+      this.hitstopClock += dt;
+      if (this.screenFlash) {
+        this.screenFlash.life += dt;
+        if (this.screenFlash.life >= this.screenFlash.maxLife) this.screenFlash = null;
+      }
+
       if (this.hitstopRemaining > 0) {
         this.hitstopRemaining = Math.max(0, this.hitstopRemaining - dt);
         return;
@@ -817,6 +1118,13 @@
         this.shakeTime = Math.max(0, this.shakeTime - dt);
         if (this.shakeTime === 0) this.shakeMag = 0;
       }
+
+      // Exponential spring decay for directional camera kick
+      const kickDecay = Math.pow(0.0008, dt);
+      this.camKickX *= kickDecay;
+      this.camKickY *= kickDecay;
+      if (Math.abs(this.camKickX) < 0.08) this.camKickX = 0;
+      if (Math.abs(this.camKickY) < 0.08) this.camKickY = 0;
 
       for (const vis of this.unitVisuals.values()) {
         if (vis.moveT < 1) {
@@ -835,6 +1143,15 @@
         if (vis.hitFlash > 0) {
           vis.hitFlash = Math.max(0, vis.hitFlash - dt * 5.2);
         }
+        if (vis.jitterMag > 0.05) {
+          vis.jitterMag *= Math.pow(0.001, dt);
+        } else {
+          vis.jitterMag = 0;
+        }
+        const sqLerp = 1 - Math.pow(0.0005, dt);
+        vis.squashX = (vis.squashX || 1) + (1 - (vis.squashX || 1)) * sqLerp;
+        vis.squashY = (vis.squashY || 1) + (1 - (vis.squashY || 1)) * sqLerp;
+
         if (Math.abs(vis.tilt) > 0.002) {
           vis.tilt *= Math.pow(0.01, dt);
         } else {
@@ -875,12 +1192,44 @@
         return r.life < r.maxLife;
       });
 
+      this.bursts = this.bursts.filter((b) => {
+        b.life += dt;
+        return b.life < b.maxLife;
+      });
+
+      this.afterimages = this.afterimages.filter((a) => {
+        a.life += dt;
+        return a.life < a.maxLife;
+      });
+
+      this.decals = this.decals.filter((d) => {
+        d.life += dt;
+        return d.life < d.maxLife;
+      });
+
+      this.projectiles = this.projectiles.filter((pr) => {
+        pr.life += dt;
+        return pr.life < pr.maxLife;
+      });
+
+      this.geysers = this.geysers.filter((g) => {
+        g.life += dt;
+        return g.life < g.maxLife;
+      });
+
       this.particles = this.particles.filter((p) => {
         p.life += dt;
         p.x += p.vx * dt;
         p.y += p.vy * dt;
         p.vy += p.gravity * dt;
-        p.vx *= Math.pow(0.22, dt);
+        p.vx *= Math.pow(p.shape === 'spark' ? 0.36 : 0.22, dt);
+        if (p.rot !== undefined) p.rot += (p.spin || 0) * dt;
+        // Subtle floor bounce for stone shards & bright sparks
+        if ((p.shape === 'shard' || p.shape === 'spark') && p.floorY && p.y > p.floorY && p.vy > 0) {
+          p.y = p.floorY;
+          p.vy = -p.vy * 0.36;
+          p.vx *= 0.68;
+        }
         return p.life < p.maxLife;
       });
 
@@ -903,11 +1252,15 @@
       const blenderIsland = this.sprites[`blender_biome_${biomeIdx}`] || this.sprites.blender_biome_0 || null;
 
       ctx.save();
+      let camX = this.camKickX;
+      let camY = this.camKickY;
       if (this.shakeTime > 0 && this.shakeMag > 0) {
         const decay = this.shakeTime / this.shakeDuration;
-        const ox = (Math.random() - 0.5) * 2 * this.shakeMag * decay;
-        const oy = (Math.random() - 0.5) * 2 * this.shakeMag * decay;
-        ctx.translate(ox, oy);
+        camX += (Math.random() - 0.5) * 2 * this.shakeMag * decay;
+        camY += (Math.random() - 0.5) * 2 * this.shakeMag * decay;
+      }
+      if (camX !== 0 || camY !== 0) {
+        ctx.translate(camX, camY);
       }
 
       // 1. Atmospheric ink-wash mountain valley sky & clouds
@@ -922,6 +1275,9 @@
         this._drawEcologicalTiles(ctx, st, biome);
       }
 
+      // 3. Persistent battle ground decals (ink splatters, stone cracks, Xianzhou pulse runes, scorched rings)
+      this._drawGroundDecals(ctx);
+
       // 4. Ground-level subtle runes, enemy attack telegraphs & hover preview
       if (!this.isAnimating) {
         this._drawEnemyTelegraphs(ctx, st);
@@ -931,7 +1287,8 @@
         this._drawFlashTiles(ctx, this.activeTelegraphFlash.tiles);
       }
 
-      // 5. Depth-sorted standing objects: Blender 3D stone lantern pillars, full-body characters & preview ghosts
+      // 5. Dash afterimages + depth-sorted standing objects: stone lanterns, full-body characters & preview ghosts
+      this._drawAfterimages(ctx);
       this._drawDepthSortedEntities(ctx, st, biome, Boolean(blenderIsland));
 
       // 6. Elevated 3D parabolic preview arcs, chess-piece drag tether, tap-confirm halo, AI beacon & floating badges
@@ -942,11 +1299,14 @@
         if (this.preview) this._drawHoverOverlayArcsAndBadges(ctx, st);
       }
 
-      // 7. Combat slashes, particles, popups & living ambient atmosphere (sunbeams, fireflies, falling maple leaves)
+      // 7. Combat slashes, starbursts, projectiles, geysers, particles, popups & living ambient atmosphere
       this._drawEffects(ctx);
       this._drawAtmosphereOverlay(ctx, biome);
 
       ctx.restore();
+
+      // 8. Full-viewport impact flash / crimson hit vignette (outside camera shake)
+      this._drawScreenFlash(ctx);
     }
 
     _traceDiamond(ctx, gx, gy, size = 1, z = 0, inset = 0) {
@@ -1869,10 +2229,14 @@
       const baseScale = vis.scale || 1;
       const targetH = this.tw * getSpriteHeightRatio(unit) * baseScale;
 
-      // Subtle living idle breathing wave
+      // Subtle living idle breathing wave + squash-and-stretch impact deformation + hitstop micro-jitter
       const breath = !isGhost && !vis.falling ? Math.sin(this.time * 3.1 + (vis.phase || 0)) * 0.02 : 0;
-      const scaleY = 1 + breath;
-      const scaleX = 1 - breath * 0.5;
+      const scaleY = (1 + breath) * (vis.squashY || 1);
+      const scaleX = (1 - breath * 0.5) * (vis.squashX || 1);
+      const hitJitterX =
+        !isGhost && (vis.jitterMag > 0.1 || (this.hitstopRemaining > 0 && vis.hitFlash > 0.25))
+          ? Math.sin(this.hitstopClock * 95) * Math.max(vis.jitterMag || 0, 3.6)
+          : 0;
 
       ctx.save();
       ctx.globalAlpha = vis.alpha !== undefined ? vis.alpha : 1;
@@ -1938,7 +2302,7 @@
 
       // 2. Full-body illustrated sprite anchored smoothly at feet
       ctx.save();
-      ctx.translate(foot.x, foot.y + 4);
+      ctx.translate(foot.x + hitJitterX, foot.y + 4);
       if (vis.tilt) ctx.rotate(vis.tilt);
       ctx.scale((vis.facing || 1) * scaleX, scaleY);
 
@@ -2224,7 +2588,205 @@
       ctx.restore();
     }
 
+    _drawGroundDecals(ctx) {
+      if (!this.decals.length) return;
+      for (const d of this.decals) {
+        const t = d.life / d.maxLife;
+        const fade = t < 0.12 ? t / 0.12 : Math.max(0, 1 - Math.max(0, t - 0.55) / 0.45);
+        const c = this.tileCenter(d.gx, d.gy, 1.2);
+        const rx = this.tw * d.radius;
+        const ry = this.th * d.radius;
+
+        ctx.save();
+        ctx.translate(c.x, c.y);
+        ctx.globalAlpha = fade;
+
+        if (d.kind === 'ink') {
+          ctx.fillStyle = d.color;
+          ctx.beginPath();
+          ctx.ellipse(0, 0, rx * 0.72, ry * 0.68, (d.seed % 3) * 0.4, 0, Math.PI * 2);
+          ctx.fill();
+          for (let k = 0; k < 5; k++) {
+            const ang = d.seed * 1.7 + k * 1.28;
+            const dist = 0.58 + (k % 3) * 0.22;
+            ctx.beginPath();
+            ctx.ellipse(
+              Math.cos(ang) * rx * dist,
+              Math.sin(ang) * ry * dist,
+              3.2 + (k % 2) * 2.2,
+              1.9 + (k % 2) * 1.1,
+              ang,
+              0,
+              Math.PI * 2
+            );
+            ctx.fill();
+          }
+        } else if (d.kind === 'crack') {
+          ctx.strokeStyle = d.color;
+          ctx.lineWidth = 2.0;
+          ctx.lineCap = 'round';
+          for (let k = 0; k < 6; k++) {
+            const ang = d.seed + (k / 6) * Math.PI * 2 + (k % 2) * 0.18;
+            const len = 0.72 + ((k * 17) % 5) * 0.08;
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.lineTo(Math.cos(ang + 0.12) * rx * len * 0.52, Math.sin(ang + 0.12) * ry * len * 0.52);
+            ctx.lineTo(Math.cos(ang) * rx * len, Math.sin(ang) * ry * len);
+            ctx.stroke();
+          }
+        } else if (d.kind === 'rune') {
+          const pulse = 0.85 + 0.15 * Math.sin(this.time * 7 + d.seed);
+          ctx.strokeStyle = d.color;
+          ctx.lineWidth = 2.1;
+          // Xianzhou octagonal sanctuary array on 2.5D isometric ground plane
+          ctx.beginPath();
+          for (let k = 0; k < 8; k++) {
+            const ang = (k / 8) * Math.PI * 2 + Math.PI / 8;
+            const px = Math.cos(ang) * rx * pulse;
+            const py = Math.sin(ang) * ry * pulse;
+            if (k === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          }
+          ctx.closePath();
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.ellipse(0, 0, rx * 0.62 * pulse, ry * 0.62 * pulse, 0, 0, Math.PI * 2);
+          ctx.stroke();
+        } else if (d.kind === 'scorch') {
+          const grad = ctx.createRadialGradient(0, 0, 2, 0, 0, rx);
+          grad.addColorStop(0, 'rgba(22, 14, 12, 0.72)');
+          grad.addColorStop(0.55, 'rgba(72, 32, 18, 0.42)');
+          grad.addColorStop(1, 'rgba(22, 14, 12, 0)');
+          ctx.save();
+          ctx.scale(1, this.th / Math.max(1, this.tw));
+          ctx.fillStyle = grad;
+          ctx.beginPath();
+          ctx.arc(0, 0, rx, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+
+        ctx.restore();
+      }
+    }
+
+    _drawAfterimages(ctx) {
+      if (!this.afterimages.length) return;
+      for (const a of this.afterimages) {
+        if (a.life < 0) continue;
+        const t = a.life / a.maxLife;
+        const img = this.whiteSprites[a.spriteKey] || this.sprites[a.spriteKey];
+        if (!img) continue;
+        const foot = this.tileCenter(a.gx, a.gy, a.z);
+        const targetH = this.tw * a.heightRatio;
+        const aspect = (img.naturalWidth || img.width) / Math.max(1, img.naturalHeight || img.height);
+        const drawW = targetH * aspect;
+
+        ctx.save();
+        ctx.translate(foot.x, foot.y + 4);
+        ctx.scale(a.facing || 1, 1);
+        ctx.globalAlpha = (1 - t) * 0.42;
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.drawImage(img, -drawW * 0.5, -targetH * 0.95, drawW, targetH);
+        ctx.restore();
+      }
+    }
+
+    _drawScreenFlash(ctx) {
+      const f = this.screenFlash;
+      if (!f) return;
+      const t = f.life / f.maxLife;
+      const alpha = f.alpha * (1 - easeOutCubic(t));
+      if (alpha <= 0.005) return;
+
+      const W = this.logicalW;
+      const H = this.logicalH;
+      ctx.save();
+      if (f.mode === 'vignette') {
+        const grad = ctx.createRadialGradient(W * 0.5, H * 0.5, W * 0.24, W * 0.5, H * 0.5, W * 0.68);
+        grad.addColorStop(0, 'rgba(0, 0, 0, 0)');
+        grad.addColorStop(1, f.color);
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, W, H);
+      } else {
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = f.color;
+        ctx.fillRect(0, 0, W, H);
+      }
+      ctx.restore();
+    }
+
+    _drawCalligraphyCrescent(ctx, s) {
+      if (s.life < 0) return;
+      const t = s.life / s.maxLife;
+      const headProg = Math.min(1, easeOutCubic(Math.min(1, t / 0.34)));
+      const tailProg = Math.max(0, (t - 0.16) / 0.84);
+      if (tailProg >= headProg) return;
+
+      const a0 = s.startAngle + (s.endAngle - s.startAngle) * tailProg;
+      const a1 = s.startAngle + (s.endAngle - s.startAngle) * headProg;
+      const steps = 16;
+      const outer = [];
+      const inner = [];
+      const maxW = s.width * (1.15 - t * 0.45);
+
+      for (let i = 0; i <= steps; i++) {
+        const u = i / steps;
+        const ang = a0 + (a1 - a0) * u;
+        const taper = Math.sin(u * Math.PI);
+        const w = maxW * Math.pow(taper, 0.72);
+        const rOut = s.radius + w * 0.62;
+        const rIn = Math.max(4, s.radius - w * 0.48);
+        outer.push({ x: s.cx + Math.cos(ang) * rOut, y: s.cy + Math.sin(ang) * rOut * 0.72 });
+        inner.push({ x: s.cx + Math.cos(ang) * rIn, y: s.cy + Math.sin(ang) * rIn * 0.72 });
+      }
+
+      const traceCrescent = (ptsOut, ptsIn) => {
+        ctx.beginPath();
+        ctx.moveTo(ptsOut[0].x, ptsOut[0].y);
+        for (let i = 1; i < ptsOut.length; i++) ctx.lineTo(ptsOut[i].x, ptsOut[i].y);
+        for (let i = ptsIn.length - 1; i >= 0; i--) ctx.lineTo(ptsIn[i].x, ptsIn[i].y);
+        ctx.closePath();
+      };
+
+      const alpha = Math.max(0, 1 - Math.max(0, t - 0.35) / 0.65);
+
+      ctx.save();
+      // 1. Dark calligraphy ink backing edge
+      ctx.globalAlpha = alpha * 0.72;
+      ctx.fillStyle = s.inkColor || '#1E1A17';
+      traceCrescent(outer, inner);
+      ctx.fill();
+
+      // 2. Luminous Xianzhou colored energy blade
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = alpha * 0.95;
+      ctx.fillStyle = s.color;
+      ctx.shadowColor = s.color;
+      ctx.shadowBlur = 12;
+      traceCrescent(outer, inner);
+      ctx.fill();
+
+      // 3. Razor-sharp pure-white spine along the blade centerline
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = s.coreColor || '#FFFDF8';
+      ctx.lineWidth = Math.max(1.5, maxW * 0.24);
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      for (let i = 0; i <= steps; i++) {
+        const mx = (outer[i].x + inner[i].x) * 0.5;
+        const my = (outer[i].y + inner[i].y) * 0.5;
+        if (i === 0) ctx.moveTo(mx, my);
+        else ctx.lineTo(mx, my);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+
     _drawEffects(ctx) {
+      // 1. Ground shockwave ripples
       for (const r of this.ripples) {
         const t = r.life / r.maxLife;
         const radX = r.maxRadius * easeOutCubic(t);
@@ -2232,14 +2794,75 @@
         ctx.save();
         ctx.globalAlpha = 1 - t;
         ctx.strokeStyle = r.color;
-        ctx.lineWidth = Math.max(1, (1 - t) * 4.5);
+        ctx.lineWidth = Math.max(1, (1 - t) * (r.lineWidth || 4.5));
         ctx.beginPath();
         ctx.ellipse(r.x, r.y, radX, radY, 0, 0, Math.PI * 2);
         ctx.stroke();
         ctx.restore();
       }
 
+      // 2. Vertical ink-pool geysers on abyss drop
+      for (const g of this.geysers) {
+        const t = g.life / g.maxLife;
+        const rise = t < 0.35 ? easeOutCubic(t / 0.35) : 1 - Math.pow((t - 0.35) / 0.65, 1.5);
+        const h = Math.max(2, g.maxH * rise);
+        const w = (16 + t * 18) * (1 - t * 0.35);
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, 1 - t * 0.9);
+        const grad = ctx.createLinearGradient(g.x, g.y, g.x, g.y - h);
+        grad.addColorStop(0, g.color);
+        grad.addColorStop(0.7, g.foamColor);
+        grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.moveTo(g.x - w * 0.5, g.y);
+        ctx.quadraticCurveTo(g.x - w * 0.25, g.y - h * 0.7, g.x, g.y - h);
+        ctx.quadraticCurveTo(g.x + w * 0.25, g.y - h * 0.7, g.x + w * 0.5, g.y);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // 3. Fast glowing ranged bolt / arrow projectiles
+      for (const pr of this.projectiles) {
+        const t = Math.min(1, pr.life / pr.maxLife);
+        const headT = easeOutCubic(t);
+        const tailT = Math.max(0, headT - 0.48);
+        const hx = pr.x1 + (pr.x2 - pr.x1) * headT;
+        const hy = pr.y1 + (pr.y2 - pr.y1) * headT;
+        const tx = pr.x1 + (pr.x2 - pr.x1) * tailT;
+        const ty = pr.y1 + (pr.y2 - pr.y1) * tailT;
+
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = pr.color;
+        ctx.lineWidth = 6.5 * (1 - t * 0.35);
+        ctx.beginPath();
+        ctx.moveTo(tx, ty);
+        ctx.lineTo(hx, hy);
+        ctx.stroke();
+
+        ctx.strokeStyle = pr.coreColor;
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.moveTo(tx + (hx - tx) * 0.35, ty + (hy - ty) * 0.35);
+        ctx.lineTo(hx, hy);
+        ctx.stroke();
+
+        ctx.fillStyle = pr.coreColor;
+        ctx.beginPath();
+        ctx.arc(hx, hy, 4.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // 4. Calligraphy crescent blades & piercing dash streaks
       for (const s of this.slashes) {
+        if (s.kind === 'crescent') {
+          this._drawCalligraphyCrescent(ctx, s);
+          continue;
+        }
         const t = s.life / s.maxLife;
         const alpha = 1 - t;
         const mx = (s.x1 + s.x2) * 0.5;
@@ -2247,8 +2870,16 @@
 
         ctx.save();
         ctx.globalAlpha = alpha;
-        ctx.strokeStyle = s.color;
+        ctx.strokeStyle = '#1E1A17';
         ctx.lineCap = 'round';
+        ctx.lineWidth = s.width * 1.18 * (1 - t * 0.55);
+        ctx.beginPath();
+        ctx.moveTo(s.x1, s.y1);
+        ctx.quadraticCurveTo(mx, my, s.x2, s.y2);
+        ctx.stroke();
+
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.strokeStyle = s.color;
         ctx.lineWidth = s.width * (1 - t * 0.6);
         ctx.beginPath();
         ctx.moveTo(s.x1, s.y1);
@@ -2256,7 +2887,7 @@
         ctx.stroke();
 
         ctx.strokeStyle = '#FFFDF8';
-        ctx.lineWidth = Math.max(1.4, s.width * 0.28 * (1 - t));
+        ctx.lineWidth = Math.max(1.5, s.width * 0.3 * (1 - t));
         ctx.beginPath();
         ctx.moveTo(s.x1, s.y1);
         ctx.quadraticCurveTo(mx, my, s.x2, s.y2);
@@ -2264,17 +2895,109 @@
         ctx.restore();
       }
 
-      for (const p of this.particles) {
-        const t = p.life / p.maxLife;
+      // 5. Star Rail-style sharp contact starbursts
+      for (const b of this.bursts) {
+        const t = b.life / b.maxLife;
+        const snap = t < 0.25 ? easeOutCubic(t / 0.25) : 1 - (t - 0.25) / 0.75;
+        const rOuter = b.radius * (0.45 + 0.72 * easeOutCubic(t));
+        const rInner = Math.max(2, rOuter * 0.14 * (1 - t * 0.6));
+
         ctx.save();
-        ctx.globalAlpha = 1 - t;
-        ctx.fillStyle = p.color;
+        ctx.translate(b.x, b.y);
+        ctx.rotate(b.angle + t * 0.18);
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.globalAlpha = Math.max(0, snap);
+        ctx.fillStyle = b.color;
+
         ctx.beginPath();
-        ctx.arc(p.x, p.y, p.r * (1 - t * 0.4), 0, Math.PI * 2);
+        const totalPts = b.spikes * 2;
+        for (let k = 0; k < totalPts; k++) {
+          const ang = (k / totalPts) * Math.PI * 2;
+          const isMajor = k % 4 === 0;
+          const rad = k % 2 === 0 ? rOuter * (isMajor ? 1.15 : 0.72) : rInner;
+          const px = Math.cos(ang) * rad;
+          const py = Math.sin(ang) * rad;
+          if (k === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        ctx.fill();
+
+        // Hot white flash center dot
+        ctx.fillStyle = '#FFFFFF';
+        ctx.beginPath();
+        ctx.arc(0, 0, Math.max(2, rOuter * 0.18 * (1 - t)), 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
       }
 
+      // 6. Multi-shape combat particles (velocity sparks, calligraphy ink drops, stone shards, soul wisps)
+      for (const p of this.particles) {
+        const t = p.life / p.maxLife;
+        const alpha = 1 - t;
+        ctx.save();
+        ctx.globalAlpha = alpha;
+
+        if (p.shape === 'spark') {
+          ctx.globalCompositeOperation = 'lighter';
+          const spd = Math.hypot(p.vx, p.vy);
+          const tailScale = Math.min(0.06, 0.025 + spd * 0.00012);
+          ctx.strokeStyle = p.color;
+          ctx.lineCap = 'round';
+          ctx.lineWidth = Math.max(1.2, p.r * (1 - t * 0.45));
+          ctx.beginPath();
+          ctx.moveTo(p.x, p.y);
+          ctx.lineTo(p.x - p.vx * tailScale, p.y - p.vy * tailScale);
+          ctx.stroke();
+
+          ctx.fillStyle = '#FFFDF5';
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, Math.max(0.9, p.r * 0.36 * (1 - t)), 0, Math.PI * 2);
+          ctx.fill();
+        } else if (p.shape === 'shard') {
+          const sz = p.r * (1 - t * 0.35);
+          ctx.translate(p.x, p.y);
+          ctx.rotate(p.rot || 0);
+          ctx.fillStyle = p.color;
+          ctx.beginPath();
+          ctx.moveTo(0, -sz);
+          ctx.lineTo(sz * 0.85, sz * 0.45);
+          ctx.lineTo(-sz * 0.72, sz * 0.65);
+          ctx.closePath();
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(255, 250, 240, 0.5)';
+          ctx.lineWidth = 0.8;
+          ctx.stroke();
+        } else if (p.shape === 'ink') {
+          const ang = Math.atan2(p.vy, p.vx);
+          const sz = p.r * (1 - t * 0.3);
+          ctx.translate(p.x, p.y);
+          ctx.rotate(ang);
+          ctx.fillStyle = p.color;
+          ctx.beginPath();
+          ctx.ellipse(0, 0, sz * 1.45, sz * 0.78, 0, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (p.shape === 'soul') {
+          ctx.globalCompositeOperation = 'lighter';
+          const sz = p.r * (1 - t * 0.45);
+          ctx.fillStyle = p.color;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, sz, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#FFFFFF';
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, sz * 0.42, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.fillStyle = p.color;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.r * (1 - t * 0.4), 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
+      // 7. Crisp tactical floating damage / status popups
       for (const pop of this.popups) {
         const t = pop.life / pop.maxLife;
         const alpha = t < 0.2 ? t / 0.2 : Math.max(0, 1 - (t - 0.2) / 0.8);
@@ -2286,8 +3009,11 @@
         ctx.font = '800 15px "Noto Sans SC", "Microsoft YaHei", sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.lineWidth = 3.6;
-        ctx.strokeStyle = 'rgba(250, 246, 238, 0.95)';
+        ctx.lineWidth = 3.8;
+        ctx.strokeStyle = 'rgba(22, 18, 16, 0.88)';
+        ctx.strokeText(pop.text, 0, 0);
+        ctx.lineWidth = 1.6;
+        ctx.strokeStyle = 'rgba(250, 246, 238, 0.92)';
         ctx.strokeText(pop.text, 0, 0);
         ctx.fillStyle = pop.color;
         ctx.fillText(pop.text, 0, 0);
