@@ -201,7 +201,15 @@
       this.shakeDuration = 0.16;
       this.camKickX = 0;
       this.camKickY = 0;
+      this.camZoom = 1;
+      this.camFocusX = 220;
+      this.camFocusY = 380;
       this.screenFlash = null;
+      this.paceScale = 1.0; // 1.0 = deliberate readable pace, 0.62 = 1.5x brisk pace
+      this.actingUnitId = null;
+      this.activeActorListener = null;
+      this.phaseBanner = null;
+      this.cutIn = null;
 
       this.sprites = {};
       this.whiteSprites = {};
@@ -296,42 +304,68 @@
 
     resize() {
       const rect = this.canvas.getBoundingClientRect();
-      const cssW = Math.max(360, Math.floor(rect.width || window.innerWidth || 1280));
-      const cssH = Math.max(320, Math.floor(rect.height || window.innerHeight || 760));
+      const cssW = Math.max(300, Math.floor(rect.width || window.innerWidth || 430));
+      const cssH = Math.max(460, Math.floor(rect.height || window.innerHeight || 820));
       const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
 
       this.logicalW = cssW;
       this.logicalH = cssH;
 
-      // Bottom-center is now 100% open (mobile corner radial wheel), so the Blender 3D Sanctuary Island
-      // scales larger and sits cleanly centered with breathing room around all 4 edges!
-      const availH = Math.max(320, cssH - 58);
-      const availW = Math.max(360, cssW - 40);
-      const mapH = Math.min(availH, availW * 0.75);
-      const mapW = mapH * (4 / 3);
-      const mapX = Math.round((cssW - mapW) * 0.5);
-      const mapY = Math.round((cssH - mapH) * 0.5) + 14;
-      this.mapRect = { x: mapX, y: mapY, w: mapW, h: mapH };
-
+      const isPortrait = cssH >= cssW * 1.15;
       const calib = typeof window !== 'undefined' ? window.InkstepBlenderCalibration : null;
-      if (calib && calib.twNorm && calib.thNorm) {
-        // Sub-pixel exact projection locked to Blender's orthographic camera inside mapRect!
+
+      if (isPortrait && calib && calib.twNorm && calib.thNorm) {
+        // Portrait-First framing: center the playable 6x6 isometric diamond heroically between top HUD & bottom dock!
+        const topSafe = Math.min(126, Math.max(96, cssH * 0.145));
+        const bottomSafe = Math.min(182, Math.max(146, cssH * 0.21));
+        const availH = Math.max(260, cssH - topSafe - bottomSafe);
+        const safeCenterY = topSafe + availH * 0.52;
+
+        // Playable 6x6 diamond spans ~65.52% of mapW and ~48.49% of mapH
+        const playableWidthRatio = 0.6552;
+        const mapWByW = (cssW - 14) / playableWidthRatio;
+        const mapWByH = (availH / 0.62) * (4 / 3);
+        const mapW = Math.min(mapWByW, mapWByH);
+        const mapH = mapW * 0.75;
+        const mapX = Math.round((cssW - mapW) * 0.5);
+        // Align diamond center (yNorm ≈ 0.5154) right onto safeCenterY
+        const mapY = Math.round(safeCenterY - 0.5154 * mapH);
+        this.mapRect = { x: mapX, y: mapY, w: mapW, h: mapH };
+
         this.originX = mapX + calib.originXNorm * mapW;
         this.originY = mapY + calib.originYNorm * mapH;
         this.tw = calib.twNorm * mapW;
         this.th = calib.thNorm * mapH;
-        this.cliffDepth = Math.max(36, Math.round(this.tw * 1.15));
+        this.cliffDepth = Math.max(32, Math.round(this.tw * 1.12));
       } else {
-        const maxTwByW = (mapW * 0.8) / (BOARD_SIZE * 2);
-        const maxTwByH = (mapH * 0.58) / (BOARD_SIZE * 2 * 0.555);
-        this.tw = Math.min(maxTwByW, maxTwByH);
-        this.th = this.tw * 0.555;
-        this.cliffDepth = Math.max(34, Math.round(this.tw * 1.05));
-        this.originX = mapX + mapW * 0.5;
-        const diamondH = BOARD_SIZE * 2 * this.th;
-        this.originY = mapY + Math.round((mapH - diamondH - this.cliffDepth * 0.45) * 0.5) + Math.round(this.tw * 0.42);
+        const availH = Math.max(320, cssH - 120);
+        const availW = Math.max(320, cssW - 24);
+        const mapH = Math.min(availH, availW * 0.75);
+        const mapW = mapH * (4 / 3);
+        const mapX = Math.round((cssW - mapW) * 0.5);
+        const mapY = Math.round((cssH - mapH) * 0.5) + 4;
+        this.mapRect = { x: mapX, y: mapY, w: mapW, h: mapH };
+
+        if (calib && calib.twNorm && calib.thNorm) {
+          this.originX = mapX + calib.originXNorm * mapW;
+          this.originY = mapY + calib.originYNorm * mapH;
+          this.tw = calib.twNorm * mapW;
+          this.th = calib.thNorm * mapH;
+          this.cliffDepth = Math.max(36, Math.round(this.tw * 1.15));
+        } else {
+          const maxTwByW = (mapW * 0.84) / (BOARD_SIZE * 2);
+          const maxTwByH = (mapH * 0.62) / (BOARD_SIZE * 2 * 0.555);
+          this.tw = Math.min(maxTwByW, maxTwByH);
+          this.th = this.tw * 0.555;
+          this.cliffDepth = Math.max(34, Math.round(this.tw * 1.05));
+          this.originX = mapX + mapW * 0.5;
+          const diamondH = BOARD_SIZE * 2 * this.th;
+          this.originY = mapY + Math.round((mapH - diamondH - this.cliffDepth * 0.45) * 0.5) + Math.round(this.tw * 0.42);
+        }
       }
 
+      this.camFocusX = this.logicalW * 0.5;
+      this.camFocusY = this.logicalH * 0.46;
       this.canvas.width = Math.round(cssW * dpr);
       this.canvas.height = Math.round(cssH * dpr);
       this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -752,6 +786,80 @@
       return this.displayState.enemies.find((e) => e.id === id) || null;
     }
 
+    setPaceScale(scale) {
+      this.paceScale = Math.max(0.5, Math.min(1.5, Number(scale) || 1.0));
+    }
+
+    onActiveActorChange(fn) {
+      this.activeActorListener = typeof fn === 'function' ? fn : null;
+    }
+
+    _setActingUnit(unitId) {
+      if (this.actingUnitId === unitId) return;
+      this.actingUnitId = unitId || null;
+      if (this.activeActorListener) {
+        try {
+          this.activeActorListener(this.actingUnitId);
+        } catch (_) {}
+      }
+    }
+
+    _wait(ms) {
+      return this._delay(Math.max(24, Math.round(ms * this.paceScale)));
+    }
+
+    showPhaseBanner(text, sub = '', accent = '#F8DC88', maxLife = 0.62) {
+      this.phaseBanner = {
+        text,
+        sub,
+        accent,
+        life: 0,
+        maxLife: Math.max(0.38, maxLife * this.paceScale),
+      };
+    }
+
+    // Full-screen Honkai: Star Rail Ultimate / Key-Kill Finisher Cut-In Spectacle!
+    async playStarRailCutIn({ title, subtitle, gx, gy, accent = '#F8DC88', secondary = '#E64E3D', pan = 0 }) {
+      const pt = this.tileCenter(gx, gy, 36);
+      const totalDur = Math.max(0.58, 0.78 * this.paceScale);
+      this.camFocusX = pt.x;
+      this.camFocusY = pt.y;
+
+      this.cutIn = {
+        title,
+        subtitle,
+        accent,
+        secondary,
+        targetX: pt.x,
+        targetY: pt.y,
+        life: 0,
+        maxLife: totalDur,
+        slashFired: false,
+      };
+
+      if (typeof this.audio.playUltimate === 'function') {
+        this.audio.playUltimate(pan);
+      } else if (typeof this.audio.playEmpoweredStrike === 'function') {
+        this.audio.playEmpoweredStrike(pan);
+      }
+
+      // Wait until the full-screen mega-slash impact beat (~46% of cut-in)
+      await this._delay(Math.round(totalDur * 460));
+
+      // Impact beat: dramatic 1-frame flash, 90ms hitstop, giant starburst & stretched gold sparks
+      this.triggerScreenFlash('#FFF6D6', 0.42, 0.16, 'full');
+      this.triggerShake(11, 0.24);
+      this.triggerHitstop(0.088);
+      this.spawnStarburst(gx, gy, accent, 72, 8, 42);
+      this.spawnRipple(gx, gy, this.tw * 2.2, accent, 10, 6);
+      this.spawnRipple(gx, gy, this.tw * 1.45, '#FFFFFF', 16, 3.5);
+      this.spawnParticles(gx, gy, 28, accent, 250, [2.6, 5.8], 40, 'spark');
+      this.spawnParticles(gx, gy, 14, '#1B1614', 165, [2.8, 6.2], 32, 'ink');
+
+      // Wait for cinematic tail to resolve smoothly back to gameplay
+      await this._delay(Math.round(totalDur * 480));
+    }
+
     _delay(ms) {
       return new Promise((resolve) => window.setTimeout(resolve, ms));
     }
@@ -775,19 +883,45 @@
       }
 
       const events = turnResult.events || [];
+      const floorClearedThisTurn = events.some((ev) => ev.type === 'floor_clear' || ev.type === 'victory');
       let killCombo = 0;
+      let playedMajorCutInThisTurn = false;
+      let allyPhaseShown = false;
+      let enemyPhaseShown = false;
+
+      // Count remaining living enemies in displayState so we detect the final clearing blow accurately
+      const countLivingEnemies = () => this.displayState.enemies.filter((e) => e.hp > 0).length;
+
+      this._setActingUnit('player');
 
       for (let i = 0; i < events.length; i++) {
         const ev = events[i];
 
+        // Clear, readable turn-phase transition beats + banners
+        if ((ev.type === 'ally_move' || ev.type === 'ally_attack') && !allyPhaseShown) {
+          allyPhaseShown = true;
+          this._setActingUnit(null);
+          await this._wait(240);
+          this.showPhaseBanner('弈子协战', 'ALLY PHASE', '#6CE7C6', 0.56);
+          await this._wait(220);
+        } else if ((ev.type === 'enemy_attack' || ev.type === 'enemy_move') && !enemyPhaseShown) {
+          enemyPhaseShown = true;
+          this._setActingUnit(null);
+          await this._wait(340);
+          this.showPhaseBanner('敌阵行动', 'ENEMY PHASE', '#F07360', 0.6);
+          await this._wait(260);
+        }
+
         if (ev.type === 'player_move') {
+          this._setActingUnit('player');
           this.displayState.player.x = ev.toX;
           this.displayState.player.y = ev.toY;
-          this._animateUnitSlide('player', ev.toX, ev.toY, 0.14, 15);
+          this._animateUnitSlide('player', ev.toX, ev.toY, 0.21 * this.paceScale, 15);
           this.audio.playMove(this._tilePan(ev.toX, ev.toY));
-          this.spawnParticles(ev.toX, ev.toY, 6, 'rgba(130, 120, 105, 0.55)', 60, [1.6, 3.4], 4, 'ink');
-          await this._delay(128);
+          this.spawnParticles(ev.toX, ev.toY, 6, 'rgba(130, 120, 105, 0.5)', 58, [1.6, 3.2], 4, 'ink');
+          await this._wait(220);
         } else if (ev.type === 'player_guard') {
+          this._setActingUnit('player');
           this.displayState.player.shield = ev.shield;
           this.audio.playGuard(this._tilePan(ev.x, ev.y));
           this.spawnDecal(ev.x, ev.y, 'rune', 'rgba(71, 201, 166, 0.52)', 0.62, 1.8);
@@ -795,33 +929,30 @@
           this.spawnRipple(ev.x, ev.y, this.tw * 0.86, '#D9FFF4', 14, 2.5);
           this.spawnParticles(ev.x, ev.y, 12, '#7AF0CE', 85, [2.0, 4.2], 24, 'soul');
           this.spawnPopup(ev.x, ev.y, `护盾 +${ev.shield}`, PALETTE.jade, 1.08, 86);
-          await this._delay(160);
+          await this._wait(240);
         } else if (ev.type === 'player_strike') {
+          this._setActingUnit('player');
           const pan = this._tilePan(ev.toX, ev.toY);
           this._animateUnitBump('player', ev.dx, ev.dy);
           if (ev.empowered) {
-            this.spawnAfterimages(this.displayState.player, ev.fromX, ev.fromY, ev.toX, ev.toY, 2, '#F6CF75');
+            playedMajorCutInThisTurn = true;
+            this.spawnAfterimages(this.displayState.player, ev.fromX, ev.fromY, ev.toX, ev.toY, 3, '#F6CF75');
             this.spawnSlash(ev.fromX, ev.fromY, ev.toX, ev.toY, PALETTE.goldBright, 17, 42, {
               style: 'cross',
               secondaryColor: PALETTE.vermilionBright,
             });
-            this.spawnStarburst(ev.toX, ev.toY, '#FFF6CC', 54, 8, 44);
-            this.spawnDecal(ev.toX, ev.toY, 'crack', 'rgba(34, 26, 22, 0.5)', 0.62, 3.0);
-            this.spawnRipple(ev.toX, ev.toY, this.tw * 1.65, PALETTE.goldBright, 12, 5.5);
-            this.spawnRipple(ev.toX, ev.toY, this.tw * 1.15, '#FFF8DF', 16, 3.0);
+            this.spawnDecal(ev.toX, ev.toY, 'crack', 'rgba(34, 26, 22, 0.5)', 0.68, 3.2);
             this.triggerCameraKick(ev.fromX, ev.fromY, ev.toX, ev.toY, 11);
-            this.triggerShake(8.5, 0.2);
-            this.triggerScreenFlash('#FFE9A8', 0.24, 0.14, 'full');
-            this.triggerHitstop(0.072);
-            if (typeof this.audio.playEmpoweredStrike === 'function') {
-              this.audio.playEmpoweredStrike(pan);
-            } else {
-              this.audio.playStrike(pan);
-              this.audio.playFriendlyFire(pan);
-            }
-            this.spawnParticles(ev.toX, ev.toY, 20, PALETTE.goldBright, 220, [2.6, 5.6], 38, 'spark');
-            this.spawnParticles(ev.toX, ev.toY, 10, '#1E1916', 145, [2.8, 5.8], 32, 'ink');
-            this.spawnPopup(ev.toX, ev.toY, '破势斩!', PALETTE.goldBright, 1.3, 104);
+            this.spawnPopup(ev.toX, ev.toY, '破势斩!', PALETTE.goldBright, 1.32, 104);
+            await this.playStarRailCutIn({
+              title: '破势 · 断墨',
+              subtitle: 'SWORD INTENT · UNLEASHED',
+              gx: ev.toX,
+              gy: ev.toY,
+              accent: '#F8DC88',
+              secondary: '#E64E3D',
+              pan,
+            });
           } else {
             this.spawnSlash(ev.fromX, ev.fromY, ev.toX, ev.toY, PALETTE.vermilionBright, 13, 38, {
               style: 'arc',
@@ -830,33 +961,35 @@
             this.spawnStarburst(ev.toX, ev.toY, '#FFE7D4', 34, 4, 38);
             this.spawnDecal(ev.toX, ev.toY, 'ink', 'rgba(26, 22, 20, 0.34)', 0.44, 2.2);
             this.triggerCameraKick(ev.fromX, ev.fromY, ev.toX, ev.toY, 5.5);
-            this.triggerHitstop(0.032);
+            this.triggerHitstop(0.036);
             this.audio.playStrike(pan);
             this.spawnParticles(ev.toX, ev.toY, 12, PALETTE.vermilionBright, 175, [2.2, 4.8], 34, 'spark');
             this.spawnParticles(ev.toX, ev.toY, 7, '#1F1B18', 115, [2.4, 4.8], 28, 'ink');
+            await this._wait(195);
           }
-          await this._delay(ev.empowered ? 125 : 95);
         } else if (ev.type === 'player_dash') {
+          this._setActingUnit('player');
           const pan = this._tilePan(ev.toX, ev.toY);
           this.spawnAfterimages(this.displayState.player, ev.fromX, ev.fromY, ev.toX, ev.toY, 4, '#47C9A6');
           this.displayState.player.x = ev.toX;
           this.displayState.player.y = ev.toY;
-          this._animateUnitSlide('player', ev.toX, ev.toY, 0.16, 26);
+          this._animateUnitSlide('player', ev.toX, ev.toY, 0.22 * this.paceScale, 26);
           this.spawnSlash(ev.fromX, ev.fromY, ev.toX, ev.toY, PALETTE.vermilionBright, 14, 40, { style: 'streak' });
-          this.spawnSlash(ev.fromX, ev.fromY, ev.toX, ev.toY, '#7AF0CE', 6, 44, { style: 'streak', maxLife: 0.24 });
+          this.spawnSlash(ev.fromX, ev.fromY, ev.toX, ev.toY, '#7AF0CE', 6, 44, { style: 'streak', maxLife: 0.28 });
           this.spawnRipple(ev.toX, ev.toY, this.tw * 0.95, '#7AF0CE', 4, 3.2);
           this.triggerCameraKick(ev.fromX, ev.fromY, ev.toX, ev.toY, 7);
           this.audio.playDash(pan);
           this.spawnParticles(ev.toX, ev.toY, 12, '#7AF0CE', 160, [2.0, 4.4], 20, 'spark');
           this.spawnParticles(ev.toX, ev.toY, 9, PALETTE.inkDeep, 120, [2.2, 5.0], 18, 'ink');
-          await this._delay(155);
+          await this._wait(230);
         } else if (ev.type === 'player_pulse') {
+          this._setActingUnit('player');
           const pan = this._tilePan(ev.x, ev.y);
           this.audio.playPulse(pan);
-          this.triggerShake(8.2, 0.2);
-          this.triggerHitstop(0.046);
-          this.triggerScreenFlash('#F5E6C8', 0.16, 0.12, 'full');
-          this.spawnDecal(ev.x, ev.y, 'rune', 'rgba(216, 56, 40, 0.45)', 0.95, 2.4);
+          this.triggerShake(8.2, 0.22);
+          this.triggerHitstop(0.05);
+          this.triggerScreenFlash('#F5E6C8', 0.16, 0.14, 'full');
+          this.spawnDecal(ev.x, ev.y, 'rune', 'rgba(216, 56, 40, 0.45)', 0.95, 2.6);
           this.spawnDecal(ev.x, ev.y, 'crack', 'rgba(28, 24, 21, 0.46)', 0.85, 3.0);
           this.spawnRipple(ev.x, ev.y, this.tw * 2.35, PALETTE.inkDeep, 6, 6);
           this.spawnRipple(ev.x, ev.y, this.tw * 1.7, PALETTE.vermilionBright, 12, 4.2);
@@ -864,7 +997,7 @@
           this.spawnStarburst(ev.x, ev.y, '#FFE5B4', 44, 8, 28);
           this.spawnParticles(ev.x, ev.y, 16, PALETTE.goldBright, 200, [2.2, 4.8], 26, 'spark');
           this.spawnParticles(ev.x, ev.y, 12, '#6A6156', 165, [3.2, 6.0], 18, 'shard');
-          await this._delay(110);
+          await this._wait(210);
         } else if (ev.type === 'push_move') {
           const u = this._findDisplayUnit(ev.targetId);
           if (u) {
@@ -873,51 +1006,53 @@
           }
           const vis = this.unitVisuals.get(ev.targetId);
           const keepFacing = vis ? vis.facing : 1;
-          this._animateUnitSlide(ev.targetId, ev.toX, ev.toY, 0.11, 10);
+          this._animateUnitSlide(ev.targetId, ev.toX, ev.toY, 0.17 * this.paceScale, 11);
           if (vis) vis.facing = keepFacing;
           this.spawnParticles(ev.toX, ev.toY, 5, 'rgba(138, 126, 108, 0.5)', 75, [1.8, 3.5], 6, 'ink');
-          await this._delay(75);
+          await this._wait(155);
         } else if (ev.type === 'slam') {
           const pan = this._tilePan(ev.x, ev.y);
           this._animateUnitBump(ev.targetId, ev.dx, ev.dy);
           this.audio.playSlam(pan);
           this.triggerCameraKick(ev.x - (ev.dx || 0), ev.y - (ev.dy || 0), ev.x, ev.y, 8.5);
           this.triggerShake(7.5, 0.18);
-          this.triggerHitstop(0.044);
+          this.triggerHitstop(0.048);
           this.spawnStarburst(ev.x, ev.y, '#FFE6A8', 38, 6, 36);
           this.spawnDecal(ev.x, ev.y, 'crack', 'rgba(32, 26, 22, 0.48)', 0.56, 2.8);
           this.spawnRipple(ev.x, ev.y, this.tw * 1.15, PALETTE.goldBright, 8, 4.2);
           this.spawnParticles(ev.x, ev.y, 12, PALETTE.goldBright, 185, [2.2, 4.8], 32, 'spark');
           this.spawnParticles(ev.x, ev.y, 10, '#786D5F', 155, [3.2, 6.2], 26, 'shard');
           this.spawnPopup(ev.x, ev.y, `撞击 -${ev.dmg}`, PALETTE.gold, 1.12, 86);
-          await this._delay(95);
+          await this._wait(210);
         } else if (ev.type === 'abyss_resist') {
           const pan = this._tilePan(ev.x, ev.y);
           this._animateUnitBump(ev.targetId, ev.abyssX - ev.x, ev.abyssY - ev.y);
           this.audio.playSlam(pan);
-          this.triggerShake(8, 0.19);
-          this.triggerHitstop(0.046);
+          this.triggerShake(8, 0.2);
+          this.triggerHitstop(0.05);
           this.spawnStarburst(ev.x, ev.y, '#FFE39E', 40, 6, 40);
           this.spawnParticles(ev.x, ev.y, 14, PALETTE.goldBright, 175, [2.4, 5.2], 40, 'spark');
           this.spawnParticles(ev.x, ev.y, 9, '#6C6256', 145, [3.2, 5.8], 30, 'shard');
           this.spawnPopup(ev.x, ev.y, `霸体抗渊 -${ev.dmg}`, PALETTE.gold, 1.1, 104);
-          await this._delay(110);
+          await this._wait(230);
         } else if (ev.type === 'collision') {
           const pan = this._tilePan(ev.x, ev.y);
           this._animateUnitBump(ev.unitId, ev.dx, ev.dy);
           this.audio.playSlam(pan);
           this.triggerCameraKick(ev.x - (ev.dx || 0), ev.y - (ev.dy || 0), ev.x, ev.y, 8);
-          this.triggerShake(7.8, 0.18);
-          this.triggerHitstop(0.044);
+          this.triggerShake(7.8, 0.19);
+          this.triggerHitstop(0.048);
           this.spawnStarburst(ev.x, ev.y, '#FFE7AC', 40, 6, 36);
           this.spawnDecal(ev.x, ev.y, 'crack', 'rgba(32, 26, 22, 0.44)', 0.54, 2.6);
           this.spawnRipple(ev.x, ev.y, this.tw * 1.25, PALETTE.goldBright, 10, 4.2);
           this.spawnParticles(ev.x, ev.y, 14, PALETTE.goldBright, 185, [2.4, 5.0], 32, 'spark');
           this.spawnParticles(ev.x, ev.y, 9, '#766A5D', 150, [3.0, 5.8], 26, 'shard');
           this.spawnPopup(ev.x, ev.y, `相撞 -${ev.dmg}`, PALETTE.gold, 1.12, 88);
-          await this._delay(95);
+          await this._wait(220);
         } else if (ev.type === 'abyss_drop') {
           const pan = this._tilePan(ev.x, ev.y);
+          const u = this._findDisplayUnit(ev.targetId);
+          const isFinalBlow = ev.targetId !== 'player' && floorClearedThisTurn && countLivingEnemies() <= 1;
           const vis = this.unitVisuals.get(ev.targetId);
           if (vis) {
             vis.falling = true;
@@ -928,28 +1063,42 @@
             vis.toY = ev.y;
             vis.moveT = 1;
           }
-          this.audio.playAbyss(pan);
-          this.triggerHitstop(0.05);
-          this.spawnGeyser(ev.x, ev.y, '#19474C', '#E4FAF6');
-          this.spawnRipple(ev.x, ev.y, this.tw * 1.35, '#DDF4F0', -2, 4.5);
-          this.spawnRipple(ev.x, ev.y, this.tw * 0.88, '#66B9B4', -1, 3.0);
-          this.spawnParticles(ev.x, ev.y, 14, '#DDF4F0', 135, [2.4, 5.2], 8, 'ink');
-          this.spawnParticles(ev.x, ev.y, 10, '#1C484D', 120, [2.8, 5.8], 10, 'ink');
-          this.spawnPopup(ev.x, ev.y, '坠渊!', PALETTE.vermilion, 1.26, 48);
-          await this._delay(220);
-          const u = this._findDisplayUnit(ev.targetId);
+          if (isFinalBlow && !playedMajorCutInThisTurn) {
+            playedMajorCutInThisTurn = true;
+            this.spawnGeyser(ev.x, ev.y, '#19474C', '#E4FAF6');
+            this.spawnPopup(ev.x, ev.y, '坠渊绝杀!', PALETTE.goldBright, 1.32, 54);
+            await this.playStarRailCutIn({
+              title: '墨渊 · 沉锋',
+              subtitle: 'ABYSS EXECUTION · CLEARED',
+              gx: ev.x,
+              gy: ev.y,
+              accent: '#7AF0CE',
+              secondary: '#F8DC88',
+              pan,
+            });
+          } else {
+            this.audio.playAbyss(pan);
+            this.triggerHitstop(0.055);
+            this.spawnGeyser(ev.x, ev.y, '#19474C', '#E4FAF6');
+            this.spawnRipple(ev.x, ev.y, this.tw * 1.35, '#DDF4F0', -2, 4.5);
+            this.spawnRipple(ev.x, ev.y, this.tw * 0.88, '#66B9B4', -1, 3.0);
+            this.spawnParticles(ev.x, ev.y, 14, '#DDF4F0', 135, [2.4, 5.2], 8, 'ink');
+            this.spawnParticles(ev.x, ev.y, 10, '#1C484D', 120, [2.8, 5.8], 10, 'ink');
+            this.spawnPopup(ev.x, ev.y, '坠渊!', PALETTE.vermilion, 1.26, 48);
+            await this._wait(340);
+          }
           if (u) u.hp = 0;
         } else if (ev.type === 'block') {
           const pan = this._tilePan(ev.x, ev.y);
           const u = this._findDisplayUnit(ev.targetId);
           if (u) u.shield = Math.max(0, u.shield - ev.amount);
           this.audio.playBlock(pan);
-          this.triggerHitstop(0.036);
+          this.triggerHitstop(0.042);
           this.spawnStarburst(ev.x, ev.y, '#B4FFE8', 36, 4, 38);
           this.spawnRipple(ev.x, ev.y, this.tw * 1.18, PALETTE.jadeBright, 16, 4.2);
           this.spawnParticles(ev.x, ev.y, 10, '#8CF5D5', 160, [2.5, 5.2], 34, 'shard');
           this.spawnPopup(ev.x, ev.y, `格挡 ${ev.amount}`, PALETTE.jade, 1.12, 86);
-          await this._delay(88);
+          await this._wait(195);
         } else if (ev.type === 'damage') {
           const pan = this._tilePan(ev.x, ev.y);
           const u = this._findDisplayUnit(ev.targetId);
@@ -964,12 +1113,13 @@
           }
           if (ev.targetId === 'player') {
             this.audio.playPlayerHit(pan);
-            this.triggerShake(9, 0.2);
-            this.triggerHitstop(0.048);
-            this.triggerScreenFlash('#D83828', 0.34, 0.2, 'vignette');
+            this.triggerShake(9, 0.22);
+            this.triggerHitstop(0.052);
+            this.triggerScreenFlash('#D83828', 0.32, 0.22, 'vignette');
             this.spawnStarburst(ev.x, ev.y, '#FFABA0', 38, 6, 36);
             this.spawnParticles(ev.x, ev.y, 14, PALETTE.vermilionBright, 165, [2.2, 4.8], 34, 'spark');
             this.spawnPopup(ev.x, ev.y, `-${ev.amount}`, PALETTE.vermilion, 1.26, 88);
+            await this._wait(220);
           } else {
             if (ev.friendlyFire) {
               this.audio.playFriendlyFire(pan);
@@ -980,33 +1130,57 @@
             }
             this.spawnParticles(ev.x, ev.y, 10, ev.friendlyFire ? PALETTE.goldBright : PALETTE.vermilionBright, 155, [2.0, 4.6], 34, 'spark');
             this.spawnParticles(ev.x, ev.y, 7, PALETTE.inkDeep, 115, [2.4, 5.0], 30, 'ink');
+            await this._wait(155);
           }
-          await this._delay(78);
         } else if (ev.type === 'kill') {
           const pan = this._tilePan(ev.x, ev.y);
-          killCombo++;
-          this.audio.playKill(killCombo - 1, pan);
-          this.triggerHitstop(0.056);
-          this.triggerScreenFlash(ev.friendlyFire ? '#FFEAA8' : '#F8F2E4', 0.16, 0.12, 'full');
-          this.spawnStarburst(ev.x, ev.y, ev.friendlyFire ? '#FFF1B2' : '#FFF8EA', 46, 8, 38);
-          this.spawnDecal(ev.x, ev.y, 'ink', 'rgba(22, 18, 16, 0.48)', 0.64, 3.2);
-          this.spawnRipple(ev.x, ev.y, this.tw * 1.35, ev.friendlyFire ? PALETTE.goldBright : PALETTE.inkDeep, 8, 4);
-          this.spawnParticles(ev.x, ev.y, 16, PALETTE.inkDeep, 175, [2.6, 6.2], 32, 'ink');
-          this.spawnParticles(ev.x, ev.y, 12, ev.friendlyFire ? PALETTE.goldBright : '#B2F5E0', 110, [2.2, 4.4], 36, 'soul');
-          if (ev.friendlyFire) {
-            this.spawnPopup(ev.x, ev.y, '诱杀!', PALETTE.goldBright, 1.32, 104);
-          }
           const u = this._findDisplayUnit(ev.targetId);
+          killCombo++;
+          const isBossKill = Boolean(u && u.type === 'boss');
+          const isFinalClearKill = ev.targetId !== 'player' && floorClearedThisTurn && countLivingEnemies() <= 1;
+          const isKeyKill = isBossKill || isFinalClearKill || Boolean(ev.friendlyFire) || killCombo >= 2;
+
+          if (isKeyKill && !playedMajorCutInThisTurn && ev.targetId !== 'player') {
+            playedMajorCutInThisTurn = true;
+            const cutSpec = isBossKill
+              ? { title: '镇魔 · 破阵', subtitle: 'BOSS VANQUISHED · FINAL BLOW', accent: '#FFE694', secondary: '#E64E3D' }
+              : ev.friendlyFire
+              ? { title: '借刀 · 诛心', subtitle: 'FRIENDLY FIRE · EXECUTION', accent: '#F8DC88', secondary: '#E64E3D' }
+              : isFinalClearKill
+              ? { title: '绝尘 · 清阵', subtitle: 'SANCTUARY CLEARED · FINISHER', accent: '#7AF0CE', secondary: '#F8DC88' }
+              : { title: '连斩 · 破军', subtitle: `MULTI-KILL ×${killCombo} · FINISHER`, accent: '#F8DC88', secondary: '#E64E3D' };
+
+            this.spawnDecal(ev.x, ev.y, 'ink', 'rgba(22, 18, 16, 0.5)', 0.68, 3.4);
+            this.spawnParticles(ev.x, ev.y, 14, cutSpec.accent, 115, [2.4, 4.8], 36, 'soul');
+            if (ev.friendlyFire) this.spawnPopup(ev.x, ev.y, '诱杀!', PALETTE.goldBright, 1.34, 104);
+            await this.playStarRailCutIn({ ...cutSpec, gx: ev.x, gy: ev.y, pan });
+          } else {
+            this.audio.playKill(killCombo - 1, pan);
+            this.triggerHitstop(0.06);
+            this.triggerScreenFlash(ev.friendlyFire ? '#FFEAA8' : '#F8F2E4', 0.16, 0.13, 'full');
+            this.spawnStarburst(ev.x, ev.y, ev.friendlyFire ? '#FFF1B2' : '#FFF8EA', 46, 8, 38);
+            this.spawnDecal(ev.x, ev.y, 'ink', 'rgba(22, 18, 16, 0.48)', 0.64, 3.2);
+            this.spawnRipple(ev.x, ev.y, this.tw * 1.35, ev.friendlyFire ? PALETTE.goldBright : PALETTE.inkDeep, 8, 4);
+            this.spawnParticles(ev.x, ev.y, 16, PALETTE.inkDeep, 175, [2.6, 6.2], 32, 'ink');
+            this.spawnParticles(ev.x, ev.y, 12, ev.friendlyFire ? PALETTE.goldBright : '#B2F5E0', 110, [2.2, 4.4], 36, 'soul');
+            if (ev.friendlyFire) {
+              this.spawnPopup(ev.x, ev.y, '诱杀!', PALETTE.goldBright, 1.32, 104);
+            }
+            await this._wait(220);
+          }
           if (u) u.hp = 0;
-          await this._delay(92);
         } else if (ev.type === 'enemy_attack') {
+          this._setActingUnit(ev.enemyId);
           const pan = this._tilePan(ev.fromX, ev.fromY);
+          // Clear pre-attack telegraph anticipation so player sees WHO is attacking WHERE!
           this.activeTelegraphFlash = { tiles: ev.tiles, alpha: 1 };
+          await this._wait(200);
+
           if (ev.pattern === 'detonate') {
             this.audio.playExplosion(pan);
-            this.triggerShake(10.5, 0.26);
-            this.triggerHitstop(0.064);
-            this.triggerScreenFlash('#FF6B3D', 0.34, 0.22, 'vignette');
+            this.triggerShake(10.5, 0.28);
+            this.triggerHitstop(0.068);
+            this.triggerScreenFlash('#FF6B3D', 0.34, 0.24, 'vignette');
             this.spawnDecal(ev.fromX, ev.fromY, 'scorch', 'rgba(28, 18, 14, 0.62)', 1.1, 3.6);
             this.spawnStarburst(ev.fromX, ev.fromY, '#FFE3A0', 64, 8, 36);
             this.spawnRipple(ev.fromX, ev.fromY, this.tw * 2.45, PALETTE.vermilionBright, 10, 6);
@@ -1019,35 +1193,38 @@
             if (ev.tiles.length > 0) {
               const last = ev.tiles[ev.tiles.length - 1];
               if (ev.pattern === 'ray') {
-                this.spawnProjectile(ev.fromX, ev.fromY, last.x, last.y, PALETTE.vermilionBright, '#FFF4E6', 0.13, 38);
+                this.spawnProjectile(ev.fromX, ev.fromY, last.x, last.y, PALETTE.vermilionBright, '#FFF4E6', 0.18, 38);
                 this.spawnStarburst(last.x, last.y, '#FFB09B', 28, 4, 38);
               } else {
                 this.spawnSlash(ev.fromX, ev.fromY, last.x, last.y, PALETTE.vermilionBright, 11, 36, { style: 'arc' });
               }
             }
           }
-          await this._delay(128);
+          await this._wait(260);
           this.activeTelegraphFlash = null;
         } else if (ev.type === 'cinder_self_destruct') {
           const u = this._findDisplayUnit(ev.enemyId);
           if (u) u.hp = 0;
-          await this._delay(60);
+          await this._wait(140);
         } else if (ev.type === 'ally_move') {
+          this._setActingUnit(ev.allyId);
           const u = this._findDisplayUnit(ev.allyId);
           if (u) {
             u.x = ev.toX;
             u.y = ev.toY;
           }
-          this._animateUnitSlide(ev.allyId, ev.toX, ev.toY, 0.13, 12);
+          this._animateUnitSlide(ev.allyId, ev.toX, ev.toY, 0.2 * this.paceScale, 12);
           this.audio.playMove(this._tilePan(ev.toX, ev.toY));
-          await this._delay(90);
+          await this._wait(200);
         } else if (ev.type === 'ally_attack') {
+          this._setActingUnit(ev.allyId);
           const pan = this._tilePan(ev.toX, ev.toY);
+          await this._wait(110);
           this._animateUnitBump(ev.allyId, ev.dx || 0, ev.dy || 0);
           if (ev.pattern === 'ray') {
             if (typeof this.audio.playAllyBow === 'function') this.audio.playAllyBow(pan);
             else this.audio.playStrike(pan);
-            this.spawnProjectile(ev.fromX, ev.fromY, ev.toX, ev.toY, '#47C9A6', '#ECFFF9', 0.13, 38);
+            this.spawnProjectile(ev.fromX, ev.fromY, ev.toX, ev.toY, '#47C9A6', '#ECFFF9', 0.17, 38);
             this.spawnStarburst(ev.toX, ev.toY, '#B8FFF0', 34, 4, 38);
           } else {
             if (typeof this.audio.playAllySlash === 'function') this.audio.playAllySlash(pan);
@@ -1056,7 +1233,7 @@
             this.spawnStarburst(ev.toX, ev.toY, '#B8FFF0', 34, 4, 38);
           }
           this.spawnParticles(ev.toX, ev.toY, 12, '#6CE8C6', 165, [2.0, 4.4], 34, 'spark');
-          await this._delay(105);
+          await this._wait(220);
         } else if (ev.type === 'synergy_trigger') {
           const pan = this._tilePan(ev.x, ev.y);
           const pInfo = C.PATHS && C.PATHS[ev.path];
@@ -1069,33 +1246,41 @@
           this.spawnParticles(ev.x, ev.y, 12, col, 95, [2.2, 4.6], 30, 'soul');
           this.triggerScreenFlash(col, 0.12, 0.14, 'full');
           this.spawnPopup(ev.x, ev.y, label, col, 1.18, 96);
-          await this._delay(75);
+          await this._wait(180);
         } else if (ev.type === 'enemy_move') {
+          this._setActingUnit(ev.enemyId);
+          // Brief anticipation beat before enemy steps so movement never feels abrupt or teleporty!
+          await this._wait(110);
           const u = this._findDisplayUnit(ev.enemyId);
           if (u) {
             u.x = ev.toX;
             u.y = ev.toY;
           }
-          this._animateUnitSlide(ev.enemyId, ev.toX, ev.toY, 0.12, 11);
-          this.audio.playMove(this._tilePan(ev.toX, ev.toY));
-          await this._delay(80);
+          this._animateUnitSlide(ev.enemyId, ev.toX, ev.toY, 0.25 * this.paceScale, 11);
+          if (typeof this.audio.playEnemyMove === 'function') {
+            this.audio.playEnemyMove(this._tilePan(ev.toX, ev.toY));
+          } else {
+            this.audio.playMove(this._tilePan(ev.toX, ev.toY));
+          }
+          await this._wait(220);
         } else if (ev.type === 'heal') {
           this.audio.playGuard(this._tilePan(ev.x, ev.y));
           this.spawnParticles(ev.x, ev.y, 10, '#7AF0CE', 80, [2.0, 4.2], 26, 'soul');
           this.spawnPopup(ev.x, ev.y, `回春 +${ev.amount}`, PALETTE.jade, 1.15, 90);
-          await this._delay(90);
+          await this._wait(180);
         } else if (ev.type === 'floor_clear') {
           this.audio.playFloorClear();
-          await this._delay(240);
+          await this._wait(360);
         } else if (ev.type === 'victory') {
           this.audio.playVictory();
-          await this._delay(280);
+          await this._wait(400);
         } else if (ev.type === 'defeat') {
           this.audio.playDefeat();
-          await this._delay(260);
+          await this._wait(380);
         }
       }
 
+      this._setActingUnit(null);
       this.isAnimating = false;
       this.syncState(turnResult.state, E.getValidPlayerActions(turnResult.state));
     }
@@ -1105,6 +1290,24 @@
       if (this.screenFlash) {
         this.screenFlash.life += dt;
         if (this.screenFlash.life >= this.screenFlash.maxLife) this.screenFlash = null;
+      }
+      if (this.phaseBanner) {
+        this.phaseBanner.life += dt;
+        if (this.phaseBanner.life >= this.phaseBanner.maxLife) this.phaseBanner = null;
+      }
+      if (this.cutIn) {
+        this.cutIn.life += dt;
+        const ct = Math.min(1, this.cutIn.life / this.cutIn.maxLife);
+        // Smooth camera zoom in (1.0 -> 1.18) and spring back (1.18 -> 1.0)
+        const targetZoom = ct < 0.72 ? 1 + 0.18 * easeOutCubic(Math.min(1, ct / 0.25)) : 1 + 0.18 * (1 - easeOutCubic((ct - 0.72) / 0.28));
+        this.camZoom += (targetZoom - this.camZoom) * Math.min(1, dt * 16);
+        if (this.cutIn.life >= this.cutIn.maxLife) {
+          this.cutIn = null;
+        }
+      } else if (Math.abs(this.camZoom - 1) > 0.001) {
+        this.camZoom += (1 - this.camZoom) * Math.min(1, dt * 12);
+      } else {
+        this.camZoom = 1;
       }
 
       if (this.hitstopRemaining > 0) {
@@ -1259,6 +1462,11 @@
         camX += (Math.random() - 0.5) * 2 * this.shakeMag * decay;
         camY += (Math.random() - 0.5) * 2 * this.shakeMag * decay;
       }
+      if (this.camZoom && Math.abs(this.camZoom - 1) > 0.001) {
+        ctx.translate(this.camFocusX, this.camFocusY);
+        ctx.scale(this.camZoom, this.camZoom);
+        ctx.translate(-this.camFocusX, -this.camFocusY);
+      }
       if (camX !== 0 || camY !== 0) {
         ctx.translate(camX, camY);
       }
@@ -1305,7 +1513,9 @@
 
       ctx.restore();
 
-      // 8. Full-viewport impact flash / crimson hit vignette (outside camera shake)
+      // 8. Full-screen Star Rail Finisher Cut-In, Phase Transition Banner & Impact Flash (outside camera shake)
+      this._drawStarRailCutIn(ctx);
+      this._drawPhaseBanner(ctx);
       this._drawScreenFlash(ctx);
     }
 
@@ -2252,6 +2462,18 @@
         ctx.ellipse(ground.x + 2, ground.y + 3, rx, ry, 0, 0, Math.PI * 2);
         ctx.fill();
 
+        // Pulsing spotlight ring under the currently acting enemy / ally during turn playback!
+        if (!isGhost && this.isAnimating && this.actingUnitId === unit.id && !isPlayer) {
+          const ap = 0.5 + 0.5 * Math.sin(this.hitstopClock * 14);
+          ctx.save();
+          ctx.strokeStyle = isAlly ? `rgba(124, 255, 224, ${0.72 + ap * 0.28})` : `rgba(255, 212, 118, ${0.76 + ap * 0.24})`;
+          ctx.lineWidth = 3.0;
+          ctx.beginPath();
+          ctx.ellipse(ground.x, ground.y + 1, rx * (1.28 + ap * 0.16), ry * (1.28 + ap * 0.16), 0, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+
         // Hero subtle ivory-jade stance ring / spinning jade shield halo / golden Sword Intent aura
         if (isPlayer && !isGhost) {
           if ((unit.momentum || 0) >= 3) {
@@ -2690,6 +2912,226 @@
         ctx.drawImage(img, -drawW * 0.5, -targetH * 0.95, drawW, targetH);
         ctx.restore();
       }
+    }
+
+    _drawPhaseBanner(ctx) {
+      const b = this.phaseBanner;
+      if (!b) return;
+      const t = b.life / b.maxLife;
+      const alpha = t < 0.18 ? easeOutCubic(t / 0.18) : t > 0.72 ? Math.max(0, 1 - (t - 0.72) / 0.28) : 1;
+      const slideX = t < 0.18 ? (1 - easeOutCubic(t / 0.18)) * 36 : t > 0.72 ? -easeOutCubic((t - 0.72) / 0.28) * 28 : 0;
+
+      const W = this.logicalW;
+      const cy = Math.round(this.logicalH * 0.24);
+      const barH = 44;
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+
+      // Full-width tapered ink band with gold/crimson edge lines
+      const bg = ctx.createLinearGradient(0, cy, W, cy);
+      bg.addColorStop(0, 'rgba(12, 22, 26, 0)');
+      bg.addColorStop(0.2, 'rgba(14, 26, 30, 0.88)');
+      bg.addColorStop(0.8, 'rgba(14, 26, 30, 0.88)');
+      bg.addColorStop(1, 'rgba(12, 22, 26, 0)');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, cy - barH * 0.5, W, barH);
+
+      const lineGrad = ctx.createLinearGradient(0, cy, W, cy);
+      lineGrad.addColorStop(0, 'rgba(248, 220, 136, 0)');
+      lineGrad.addColorStop(0.25, b.accent);
+      lineGrad.addColorStop(0.75, b.accent);
+      lineGrad.addColorStop(1, 'rgba(248, 220, 136, 0)');
+      ctx.fillStyle = lineGrad;
+      ctx.fillRect(0, cy - barH * 0.5, W, 1.5);
+      ctx.fillRect(0, cy + barH * 0.5 - 1.5, W, 1.5);
+
+      ctx.translate(slideX, 0);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = '800 17px "Songti SC", "Noto Serif SC", Georgia, serif';
+      ctx.fillStyle = '#FFFBF0';
+      ctx.fillText(`✦  ${b.text}  ✦`, W * 0.5, cy - (b.sub ? 5 : 0));
+
+      if (b.sub) {
+        ctx.font = '700 9px Consolas, monospace';
+        ctx.fillStyle = b.accent;
+        ctx.fillText(b.sub, W * 0.5, cy + 12);
+      }
+      ctx.restore();
+    }
+
+    _drawStarRailCutIn(ctx) {
+      const c = this.cutIn;
+      if (!c) return;
+      const t = Math.min(1, c.life / c.maxLife);
+      const W = this.logicalW;
+      const H = this.logicalH;
+
+      // Smooth envelope for veil & letterbox bars
+      const enter = easeOutCubic(Math.min(1, t / 0.18));
+      const exit = t > 0.78 ? 1 - easeOutCubic((t - 0.78) / 0.22) : 1;
+      const env = enter * exit;
+
+      ctx.save();
+
+      // 1. Deep Xianzhou Star-Cosmos dark veil across whole portrait viewport
+      ctx.fillStyle = `rgba(8, 16, 22, ${0.56 * env})`;
+      ctx.fillRect(0, 0, W, H);
+
+      // 2. Radial anime / Star Rail speed-lines converging toward impact point
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = 0.34 * env;
+      const rayCount = 24;
+      for (let i = 0; i < rayCount; i++) {
+        const ang = (i / rayCount) * Math.PI * 2 + t * 0.6;
+        const r0 = 56 + ((i * 29) % 45);
+        const r1 = Math.max(W, H) * 0.95;
+        ctx.strokeStyle = i % 3 === 0 ? c.accent : 'rgba(235, 245, 242, 0.65)';
+        ctx.lineWidth = i % 4 === 0 ? 2.4 : 1.1;
+        ctx.beginPath();
+        ctx.moveTo(c.targetX + Math.cos(ang) * r0, c.targetY + Math.sin(ang) * r0);
+        ctx.lineTo(c.targetX + Math.cos(ang) * r1, c.targetY + Math.sin(ang) * r1);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // 3. Diagonal Star Rail Hero Cut-In Slash Ribbon (Stage 2: t in 0.08..0.68)
+      if (t >= 0.06 && t <= 0.74) {
+        const bt = (t - 0.06) / 0.68;
+        const bAlpha = bt < 0.16 ? easeOutCubic(bt / 0.16) : bt > 0.72 ? Math.max(0, 1 - (bt - 0.72) / 0.28) : 1;
+        const bandCY = H * 0.43;
+        const bandH = Math.min(148, H * 0.185) * (0.72 + 0.28 * bAlpha);
+
+        ctx.save();
+        ctx.translate(W * 0.5, bandCY);
+        ctx.rotate(-0.14);
+        ctx.globalAlpha = bAlpha;
+
+        // Slanted obsidian-celadon ribbon body
+        const rGrad = ctx.createLinearGradient(-W * 0.7, 0, W * 0.7, 0);
+        rGrad.addColorStop(0, 'rgba(10, 22, 28, 0.94)');
+        rGrad.addColorStop(0.5, 'rgba(22, 46, 52, 0.92)');
+        rGrad.addColorStop(1, 'rgba(16, 20, 26, 0.94)');
+        ctx.fillStyle = rGrad;
+        ctx.fillRect(-W * 0.75, -bandH * 0.5, W * 1.5, bandH);
+
+        // Luminous gold/accent border rails
+        ctx.fillStyle = c.accent;
+        ctx.fillRect(-W * 0.75, -bandH * 0.5, W * 1.5, 3);
+        ctx.fillRect(-W * 0.75, bandH * 0.5 - 3, W * 1.5, 3);
+
+        // Clip inside ribbon for dramatic zoomed Hero portrait gliding across!
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(-W * 0.75, -bandH * 0.5 + 3, W * 1.5, bandH - 6);
+        ctx.clip();
+
+        const heroImg = this.sprites.hero;
+        if (heroImg) {
+          const glide = (bt - 0.5) * 44;
+          const imgH = bandH * 2.25;
+          const aspect = (heroImg.naturalWidth || heroImg.width) / Math.max(1, heroImg.naturalHeight || heroImg.height);
+          const imgW = imgH * aspect;
+          // Golden silhouette rim behind hero
+          const whiteHero = this.whiteSprites.hero;
+          if (whiteHero) {
+            ctx.save();
+            ctx.globalAlpha = 0.45 * bAlpha;
+            ctx.globalCompositeOperation = 'lighter';
+            ctx.drawImage(whiteHero, -W * 0.34 - imgW * 0.5 + glide + 5, -bandH * 0.62, imgW, imgH);
+            ctx.restore();
+          }
+          ctx.drawImage(heroImg, -W * 0.34 - imgW * 0.5 + glide, -bandH * 0.62, imgW, imgH);
+        }
+
+        // Calligraphic Ultimate Title sliding from right
+        const txtSlide = (1 - easeOutCubic(Math.min(1, bt / 0.24))) * 46;
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'middle';
+        ctx.font = `900 ${Math.round(Math.min(34, W * 0.082))}px "Songti SC", "Noto Serif SC", Georgia, serif`;
+        ctx.lineWidth = 5;
+        ctx.strokeStyle = 'rgba(12, 18, 22, 0.9)';
+        ctx.strokeText(c.title, W * 0.42 + txtSlide, -8);
+        ctx.fillStyle = '#FFFDF4';
+        ctx.fillText(c.title, W * 0.42 + txtSlide, -8);
+
+        ctx.font = '700 10.5px Consolas, monospace';
+        ctx.fillStyle = c.accent;
+        ctx.fillText(c.subtitle || 'FINAL BLOW', W * 0.42 + txtSlide, 22);
+        ctx.restore();
+
+        ctx.restore();
+      }
+
+      // 4. Colossal Full-Screen Edge-to-Edge Diagonal Mega-Slash Tear (Stage 3: t in 0.40..0.92)
+      if (t >= 0.40 && t <= 0.94) {
+        const st = (t - 0.40) / 0.54;
+        const sweep = easeOutCubic(Math.min(1, st / 0.28));
+        const fade = st > 0.36 ? Math.max(0, 1 - (st - 0.36) / 0.64) : 1;
+
+        const xStart = W * 1.12;
+        const yStart = H * 0.14;
+        const xEnd = -W * 0.12;
+        const yEnd = H * 0.84;
+        const curX = xStart + (xEnd - xStart) * sweep;
+        const curY = yStart + (yEnd - yStart) * sweep;
+
+        ctx.save();
+        ctx.lineCap = 'round';
+        // Outer dark ink tear
+        ctx.globalAlpha = fade * 0.85;
+        ctx.strokeStyle = '#141110';
+        ctx.lineWidth = (42 + (1 - fade) * 18) * fade;
+        ctx.beginPath();
+        ctx.moveTo(xStart, yStart);
+        ctx.lineTo(curX, curY);
+        ctx.stroke();
+
+        // Blazing Xianzhou gold/crimson energy beam
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.globalAlpha = fade;
+        ctx.strokeStyle = c.secondary;
+        ctx.lineWidth = 30 * fade;
+        ctx.shadowColor = c.accent;
+        ctx.shadowBlur = 24;
+        ctx.beginPath();
+        ctx.moveTo(xStart, yStart);
+        ctx.lineTo(curX, curY);
+        ctx.stroke();
+
+        ctx.strokeStyle = c.accent;
+        ctx.lineWidth = 15 * fade;
+        ctx.beginPath();
+        ctx.moveTo(xStart, yStart);
+        ctx.lineTo(curX, curY);
+        ctx.stroke();
+
+        // Razor white inner flash core
+        ctx.shadowBlur = 0;
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = Math.max(2, 6.5 * fade);
+        ctx.beginPath();
+        ctx.moveTo(xStart, yStart);
+        ctx.lineTo(curX, curY);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // 5. Cinematic Top & Bottom Obsidian-Gold Letterbox Bars
+      const barH = Math.round(H * 0.082 * env);
+      if (barH > 0) {
+        ctx.fillStyle = '#091014';
+        ctx.fillRect(0, 0, W, barH);
+        ctx.fillRect(0, H - barH, W, barH);
+        ctx.fillStyle = c.accent;
+        ctx.globalAlpha = 0.72 * env;
+        ctx.fillRect(0, barH - 1.5, W, 1.5);
+        ctx.fillRect(0, H - barH, W, 1.5);
+      }
+
+      ctx.restore();
     }
 
     _drawScreenFlash(ctx) {

@@ -61,6 +61,7 @@
     guardInfo: document.getElementById('guardInfo'),
     undoCount: document.getElementById('undoCount'),
     btnAdvisor: document.getElementById('btnAdvisor'),
+    btnSpeed: document.getElementById('btnSpeed'),
     btnCodex: document.getElementById('btnCodex'),
     codexDrawer: document.getElementById('codexDrawer'),
     btnCloseCodex: document.getElementById('btnCloseCodex'),
@@ -104,6 +105,28 @@
   let selectedRelicId = null;
   let advisorBusy = false;
   let inMatch = false;
+  let fastPace = false;
+  try {
+    fastPace = localStorage.getItem('inkstep_pace_fast_v1') === '1';
+  } catch (_) {
+    fastPace = false;
+  }
+  renderer.setPaceScale(fastPace ? 0.62 : 1.0);
+
+  function syncSpeedButton() {
+    if (!dom.btnSpeed) return;
+    dom.btnSpeed.textContent = fastPace ? '1.5×' : '1×';
+    dom.btnSpeed.classList.toggle('fast', fastPace);
+    dom.btnSpeed.title = fastPace ? '当前：1.5× 疾行节奏（点击切回 1× 从容节奏）' : '当前：1× 从容节奏（点击切换 1.5× 疾行）';
+  }
+
+  renderer.onActiveActorChange((actorId) => {
+    if (!dom.actionOrderList) return;
+    dom.actionOrderList.querySelectorAll('.ao-node').forEach((node) => {
+      const uid = node.getAttribute('data-unit') || node.getAttribute('data-enemy-id');
+      node.classList.toggle('is-acting', Boolean(actorId && uid === actorId));
+    });
+  });
 
   let bestRecord = loadBestRecord();
 
@@ -151,7 +174,7 @@
     const connected = AI.hasApiKey();
     const isServer = AI.isServerKeyReady && AI.isServerKeyReady();
     dom.lobbyAiDot.classList.toggle('online', connected);
-    dom.lobbyAiLabel.textContent = connected ? 'DeepSeek 已就绪' : '接入 DeepSeek AI';
+    dom.lobbyAiLabel.textContent = connected ? 'AI 就绪' : '接入 AI';
     dom.inputDeepSeekKey.value = AI.getApiKey() ? '••••••••••••••••' : '';
     dom.aiKeyStatusMsg.textContent = isServer
       ? '✓ 已通过本机 .env.local 安全接入 DeepSeek，军师与 AI 定制墨阵已全面启用。'
@@ -787,6 +810,7 @@
     renderEnemyGuide();
     dom.btnSound.textContent = audio.muted ? '静' : '声';
     dom.btnSound.classList.toggle('muted', audio.muted);
+    syncSpeedButton();
   }
 
   function renderStageCrest() {
@@ -931,6 +955,24 @@
       });
       el.addEventListener('mouseleave', () => {
         if (!renderer.isAnimating) renderer.setInteraction({ inspectedEnemyId: null });
+      });
+      el.addEventListener('click', () => {
+        if (!renderer.isAnimating && state.phase === 'player') {
+          const next = inspectedEnemyId === eid ? null : eid;
+          inspectedEnemyId = next;
+          renderer.setInteraction({ inspectedEnemyId: next });
+          const enemy = state.enemies.find((x) => x.id === eid);
+          if (enemy && next) {
+            const spec = C.ENEMY_TYPES[enemy.type];
+            const tag =
+              enemy.intent && enemy.intent.type === 'attack'
+                ? { text: '已锁攻·击退可移位', tone: 'red' }
+                : { text: '下回合将逼近', tone: 'gold' };
+            showToast(`${spec.name} ${enemy.hp}/${enemy.maxHp}血`, [tag], enemy.intent && enemy.intent.type === 'attack' ? 'danger' : 'gold');
+          } else {
+            hideToast();
+          }
+        }
       });
     });
   }
@@ -1462,6 +1504,18 @@
   dom.btnUndo.addEventListener('click', handleUndo);
   dom.btnAdvisor.addEventListener('click', handleAskAdvisor);
   dom.btnCloseAdvisor.addEventListener('click', clearAdvisor);
+  if (dom.btnSpeed) {
+    dom.btnSpeed.addEventListener('click', () => {
+      fastPace = !fastPace;
+      try {
+        localStorage.setItem('inkstep_pace_fast_v1', fastPace ? '1' : '0');
+      } catch (_) {}
+      renderer.setPaceScale(fastPace ? 0.62 : 1.0);
+      syncSpeedButton();
+      audio.playUiClick();
+      showToast(fastPace ? '战斗节奏：1.5× 疾行' : '战斗节奏：1× 从容清晰', [{ text: '随时可切换', tone: 'jade' }], 'safe');
+    });
+  }
 
   function setCodexTab(tabKey) {
     const map = [

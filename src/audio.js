@@ -1,4 +1,4 @@
-// 《寸步 · 墨阵》(INKSTEP) — Sampled DSP Combat SFX + Master Mixing Bus + Adaptive Flow BGM Engine
+// 《寸步 · 墨阵》(INKSTEP) — Warm Acoustic Xianzhou SFX + Clean Mixing Bus + Adaptive Flow BGM Engine
 (function (root, factory) {
   const api = factory();
   if (typeof module !== 'undefined' && module.exports) {
@@ -18,8 +18,10 @@
 
   const SFX_MANIFEST = Object.freeze({
     move: 'assets/audio/sfx/sfx_move',
+    enemy_move: 'assets/audio/sfx/sfx_enemy_move',
     strike: 'assets/audio/sfx/sfx_strike',
     strike_empowered: 'assets/audio/sfx/sfx_strike_empowered',
+    ultimate: 'assets/audio/sfx/sfx_ultimate',
     dash: 'assets/audio/sfx/sfx_dash',
     pulse: 'assets/audio/sfx/sfx_pulse',
     slam: 'assets/audio/sfx/sfx_slam',
@@ -64,12 +66,11 @@
   class SoundEngine {
     constructor() {
       this.ctx = null;
-      this.noiseBuffer = null;
       this.lastHoverAt = 0;
       this.muted = false;
       this.musicMuted = false;
 
-      // Master SFX bus & decoded sample cache
+      // Clean Master SFX bus & decoded sample cache
       this.sfxBusIn = null;
       this.sfxBuffers = new Map();
       this.sfxLoadStarted = false;
@@ -79,7 +80,7 @@
       this.bgmBusFilter = null;
       this.bgmDuckGain = null;
       this.bgmBusGain = null;
-      this.bgmDecks = {}; // id -> { el, source, gain, useDirectVolume }
+      this.bgmDecks = {};
       this.bgmScene = 'sanctuary';
       this.bgmMood = 'battle';
       this.bgmUnlocked = false;
@@ -141,7 +142,6 @@
       if (!AudioCtx) return null;
       if (!this.ctx) {
         this.ctx = new AudioCtx();
-        this.noiseBuffer = this._createNoiseBuffer(this.ctx);
         this._buildSfxBus(this.ctx);
       }
       if (this.ctx.state === 'suspended') {
@@ -154,72 +154,52 @@
     }
 
     _buildSfxBus(ctx) {
-      // Master Combat SFX Bus: Input -> Soft-Clip Saturation -> Tight Compressor -> Dry + Courtyard Room Reverb
+      // Crystal-clear Acoustic Bus: ZERO overdrive fuzz, ZERO white-noise reverb hiss!
+      // Input -> Gentle High-Cut Air Tamer (9.5kHz) -> Transparent Compressor -> Dry + Clean Warm 2-Tap Courtyard Delay
       const input = ctx.createGain();
-      input.gain.value = 0.96;
+      input.gain.value = 0.92;
 
-      // Subtle warm saturation curve so impacts feel cohesive and punchy
-      const shaper = ctx.createWaveShaper();
-      const samples = 512;
-      const curve = new Float32Array(samples);
-      for (let i = 0; i < samples; i++) {
-        const x = (i * 2) / samples - 1;
-        curve[i] = Math.tanh(x * 1.18) / Math.tanh(1.18);
-      }
-      shaper.curve = curve;
-      shaper.oversample = '2x';
+      const airTamer = ctx.createBiquadFilter();
+      airTamer.type = 'lowpass';
+      airTamer.frequency.value = 9500;
+      airTamer.Q.value = 0.5;
 
       const comp = ctx.createDynamicsCompressor();
-      comp.threshold.value = -14;
-      comp.knee.value = 12;
-      comp.ratio.value = 4.2;
-      comp.attack.value = 0.004;
-      comp.release.value = 0.095;
+      comp.threshold.value = -12;
+      comp.knee.value = 18;
+      comp.ratio.value = 3.0;
+      comp.attack.value = 0.008;
+      comp.release.value = 0.14;
 
-      const dryGain = ctx.createGain();
-      dryGain.gain.value = 0.94;
+      input.connect(airTamer);
+      airTamer.connect(comp);
+      comp.connect(ctx.destination);
 
-      input.connect(shaper);
-      shaper.connect(comp);
-      comp.connect(dryGain);
-      dryGain.connect(ctx.destination);
-
-      // Lightweight algorithmic courtyard early-reflection reverb (240ms)
+      // Clean damped stereo courtyard reflection (zero noise floor!)
       try {
-        if (typeof ctx.createConvolver === 'function') {
-          const convolver = ctx.createConvolver();
-          convolver.buffer = this._createCourtyardImpulse(ctx, 0.26);
-          const wetFilter = ctx.createBiquadFilter();
-          wetFilter.type = 'lowpass';
-          wetFilter.frequency.value = 4400;
-          const wetGain = ctx.createGain();
-          wetGain.gain.value = 0.14;
+        if (typeof ctx.createDelay === 'function') {
+          const d1 = ctx.createDelay(0.2);
+          d1.delayTime.value = 0.052;
+          const d2 = ctx.createDelay(0.2);
+          d2.delayTime.value = 0.088;
 
-          comp.connect(convolver);
-          convolver.connect(wetFilter);
-          wetFilter.connect(wetGain);
+          const damp = ctx.createBiquadFilter();
+          damp.type = 'lowpass';
+          damp.frequency.value = 2400;
+
+          const wetGain = ctx.createGain();
+          wetGain.gain.value = 0.08;
+
+          comp.connect(d1);
+          comp.connect(d2);
+          d1.connect(damp);
+          d2.connect(damp);
+          damp.connect(wetGain);
           wetGain.connect(ctx.destination);
         }
       } catch (_) {}
 
       this.sfxBusIn = input;
-    }
-
-    _createCourtyardImpulse(ctx, seconds = 0.26) {
-      const len = Math.max(1, Math.floor(ctx.sampleRate * seconds));
-      const buf = ctx.createBuffer(2, len, ctx.sampleRate);
-      for (let ch = 0; ch < 2; ch++) {
-        const data = buf.getChannelData(ch);
-        let lp = 0;
-        for (let i = 0; i < len; i++) {
-          const t = i / len;
-          const env = Math.pow(1 - t, 2.7);
-          const white = Math.random() * 2 - 1;
-          lp = lp * 0.45 + white * 0.55;
-          data[i] = lp * env * 0.42;
-        }
-      }
-      return buf;
     }
 
     preloadSfx() {
@@ -237,9 +217,7 @@
           .then((decoded) => {
             if (decoded) this.sfxBuffers.set(id, decoded);
           })
-          .catch(() => {
-            // Silent fallback to procedural synthesis if offline/file missing
-          });
+          .catch(() => {});
       }
     }
 
@@ -257,7 +235,6 @@
         this.bgmBusFilter.frequency.value = 20000;
         this.bgmBusFilter.Q.value = 0.7;
 
-        // Dedicated transient sidechain ducking node (independent of mood gain ramps!)
         this.bgmDuckGain = ctx.createGain();
         this.bgmDuckGain.gain.value = 1.0;
 
@@ -271,18 +248,17 @@
       return ctx;
     }
 
-    // Briefly dips BGM volume on heavy combat impacts so slashes/explosions punch cleanly through
-    duckBgm(depth = 0.65, holdSec = 0.09, releaseSec = 0.24) {
+    duckBgm(depth = 0.68, holdSec = 0.09, releaseSec = 0.26) {
       if (this.musicMuted || !this.ctx || !this.bgmDuckGain) return;
       const now = this.ctx.currentTime;
       const g = this.bgmDuckGain.gain;
-      const target = Math.max(0.2, Math.min(1.0, depth));
+      const target = Math.max(0.22, Math.min(1.0, depth));
       try {
         g.cancelScheduledValues(now);
-        g.setValueAtTime(Math.max(0.2, g.value), now);
-        g.linearRampToValueAtTime(target, now + 0.012);
-        g.setValueAtTime(target, now + 0.012 + holdSec);
-        g.linearRampToValueAtTime(1.0, now + 0.012 + holdSec + releaseSec);
+        g.setValueAtTime(Math.max(0.22, g.value), now);
+        g.linearRampToValueAtTime(target, now + 0.018);
+        g.setValueAtTime(target, now + 0.018 + holdSec);
+        g.linearRampToValueAtTime(1.0, now + 0.018 + holdSec + releaseSec);
       } catch (_) {}
     }
 
@@ -477,16 +453,6 @@
       return this.setMusicMuted(!this.musicMuted);
     }
 
-    _createNoiseBuffer(ctx) {
-      const length = Math.floor(ctx.sampleRate * 0.6);
-      const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
-      const data = buffer.getChannelData(0);
-      for (let i = 0; i < length; i++) {
-        data[i] = Math.random() * 2 - 1;
-      }
-      return buffer;
-    }
-
     setMuted(val) {
       this.muted = Boolean(val);
       try {
@@ -501,7 +467,7 @@
       return this.setMuted(!this.muted);
     }
 
-    _playSample(id, { gain = 0.72, rate = 1.0, jitter = 0.045, pan = 0, delay = 0 } = {}) {
+    _playSample(id, { gain = 0.68, rate = 1.0, jitter = 0.035, pan = 0, delay = 0 } = {}) {
       const ctx = this.ensureContext();
       if (!ctx) return false;
       const buf = this.sfxBuffers.get(id);
@@ -519,7 +485,7 @@
       const dest = this.sfxBusIn || ctx.destination;
       if (pan && typeof ctx.createStereoPanner === 'function') {
         const panner = ctx.createStereoPanner();
-        panner.pan.setValueAtTime(Math.max(-0.7, Math.min(0.7, pan)), now);
+        panner.pan.setValueAtTime(Math.max(-0.65, Math.min(0.65, pan)), now);
         src.connect(g);
         g.connect(panner);
         panner.connect(dest);
@@ -543,7 +509,7 @@
         osc.frequency.exponentialRampToValueAtTime(Math.max(20, freqEnd), now + duration);
       }
       gain.gain.setValueAtTime(0.0001, now);
-      gain.gain.linearRampToValueAtTime(gainPeak, now + Math.min(0.012, duration * 0.25));
+      gain.gain.linearRampToValueAtTime(gainPeak, now + Math.min(0.008, duration * 0.25));
       gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
       osc.connect(gain);
       gain.connect(this.sfxBusIn || ctx.destination);
@@ -551,184 +517,163 @@
       osc.stop(now + duration + 0.02);
     }
 
-    _noise(freqStart, freqEnd, q, duration, gainPeak, delay = 0) {
-      const ctx = this.ensureContext();
-      if (!ctx || !this.noiseBuffer) return;
-      const now = ctx.currentTime + delay;
-      const src = ctx.createBufferSource();
-      src.buffer = this.noiseBuffer;
-      const filter = ctx.createBiquadFilter();
-      filter.type = 'bandpass';
-      filter.Q.setValueAtTime(q, now);
-      filter.frequency.setValueAtTime(freqStart, now);
-      if (freqEnd !== freqStart) {
-        filter.frequency.exponentialRampToValueAtTime(Math.max(80, freqEnd), now + duration);
-      }
-      const gain = ctx.createGain();
-      gain.gain.setValueAtTime(0.0001, now);
-      gain.gain.linearRampToValueAtTime(gainPeak, now + Math.min(0.01, duration * 0.2));
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
-      src.connect(filter);
-      filter.connect(gain);
-      gain.connect(this.sfxBusIn || ctx.destination);
-      src.start(now);
-      src.stop(now + duration + 0.02);
-    }
-
+    // Whisper-soft warm sandalwood micro-tick (zero static white noise!)
     playHover() {
       const nowMs = Date.now();
-      if (nowMs - this.lastHoverAt < 55) return;
+      if (nowMs - this.lastHoverAt < 75) return;
       this.lastHoverAt = nowMs;
-      this._noise(1400, 900, 3.5, 0.022, 0.022);
+      this._tone(460, 310, 0.018, 'sine', 0.016);
     }
 
+    // Crisp pure jade pebble click (zero static noise!)
     playUiClick() {
-      this._tone(587.33, 440, 0.045, 'triangle', 0.055);
-      this._noise(1900, 1100, 2.6, 0.025, 0.028);
+      this._tone(587.33, 440, 0.036, 'sine', 0.048);
+      this._tone(1174.66, 880, 0.022, 'sine', 0.018);
     }
 
+    // Authentic Yunzi Go stone on Kaya wood board
     playMove(pan = 0) {
-      if (this._playSample('move', { gain: 0.52, jitter: 0.06, pan })) return;
-      this._tone(210, 125, 0.065, 'triangle', 0.14);
-      this._noise(1650, 720, 2.4, 0.04, 0.08);
+      if (this._playSample('move', { gain: 0.44, jitter: 0.04, pan })) return;
+      this._tone(265, 165, 0.045, 'sine', 0.09);
+    }
+
+    // Soft grounded muted footstep for enemy repositioning
+    playEnemyMove(pan = 0) {
+      if (this._playSample('enemy_move', { gain: 0.34, jitter: 0.05, pan })) return;
+      this._tone(138, 76, 0.05, 'sine', 0.06);
     }
 
     playStrike(pan = 0) {
-      this.duckBgm(0.78, 0.05, 0.16);
-      if (this._playSample('strike', { gain: 0.78, jitter: 0.055, pan })) return;
-      this._noise(2800, 580, 1.8, 0.13, 0.16);
-      this._tone(740, 280, 0.09, 'triangle', 0.12);
-      this._tone(1174.66, 880, 0.12, 'sine', 0.06, 0.015);
+      this.duckBgm(0.8, 0.05, 0.16);
+      if (this._playSample('strike', { gain: 0.72, jitter: 0.045, pan })) return;
+      this._tone(185, 68, 0.12, 'sine', 0.18);
+      this._tone(587.33, 587.33, 0.14, 'triangle', 0.06, 0.015);
     }
 
     playEmpoweredStrike(pan = 0) {
-      this.duckBgm(0.52, 0.13, 0.28);
-      if (this._playSample('strike_empowered', { gain: 0.92, jitter: 0.03, pan })) return;
+      this.duckBgm(0.56, 0.14, 0.3);
+      if (this._playSample('strike_empowered', { gain: 0.86, jitter: 0.02, pan })) return;
       this.playStrike(pan);
       this.playFriendlyFire(pan);
     }
 
+    // Full-Screen Honkai: Star Rail Finisher Cut-In (Guzheng sweep -> Temple War Drum + Bronze Bell!)
+    playUltimate(pan = 0) {
+      this.duckBgm(0.45, 0.45, 0.42);
+      if (this._playSample('ultimate', { gain: 0.9, jitter: 0.015, pan })) return;
+      this.playEmpoweredStrike(pan);
+    }
+
     playDash(pan = 0) {
-      this.duckBgm(0.76, 0.06, 0.18);
-      if (this._playSample('dash', { gain: 0.76, jitter: 0.05, pan })) return;
-      this._noise(3400, 700, 1.4, 0.22, 0.18);
-      this._tone(587.33, 880, 0.14, 'sine', 0.08, 0.01);
-      this._tone(880, 1174.66, 0.16, 'sine', 0.07, 0.06);
+      this.duckBgm(0.8, 0.06, 0.18);
+      if (this._playSample('dash', { gain: 0.66, jitter: 0.04, pan })) return;
+      this._tone(587.33, 880, 0.14, 'sine', 0.07);
     }
 
     playPulse(pan = 0) {
-      this.duckBgm(0.56, 0.12, 0.26);
-      if (this._playSample('pulse', { gain: 0.88, jitter: 0.04, pan })) return;
-      this._tone(125, 44, 0.24, 'sine', 0.26);
-      this._tone(240, 90, 0.14, 'triangle', 0.12);
-      this._noise(900, 240, 1.2, 0.19, 0.14);
+      this.duckBgm(0.6, 0.12, 0.28);
+      if (this._playSample('pulse', { gain: 0.82, jitter: 0.03, pan })) return;
+      this._tone(146, 42, 0.28, 'sine', 0.22);
     }
 
     playSlam(pan = 0) {
-      this.duckBgm(0.64, 0.08, 0.2);
-      if (this._playSample('slam', { gain: 0.86, jitter: 0.06, pan })) return;
-      this._tone(110, 38, 0.16, 'sine', 0.24);
-      this._noise(1100, 320, 1.6, 0.09, 0.15);
+      this.duckBgm(0.68, 0.08, 0.2);
+      if (this._playSample('slam', { gain: 0.78, jitter: 0.05, pan })) return;
+      this._tone(132, 48, 0.18, 'sine', 0.2);
     }
 
     playAbyss(pan = 0) {
-      this.duckBgm(0.68, 0.09, 0.22);
-      if (this._playSample('abyss', { gain: 0.8, jitter: 0.04, pan })) return;
-      this._tone(420, 88, 0.28, 'sine', 0.16);
-      this._noise(620, 180, 2.2, 0.22, 0.1, 0.08);
+      this.duckBgm(0.7, 0.09, 0.22);
+      if (this._playSample('abyss', { gain: 0.74, jitter: 0.04, pan })) return;
+      this._tone(220, 620, 0.14, 'sine', 0.12, 0.08);
     }
 
     playKill(comboIndex = 0, pan = 0) {
-      this.duckBgm(0.66, 0.08, 0.2);
+      this.duckBgm(0.72, 0.08, 0.22);
       const ratio = KILL_COMBO_RATIOS[Math.min(KILL_COMBO_RATIOS.length - 1, Math.max(0, comboIndex))];
-      if (this._playSample('kill', { gain: 0.78, rate: ratio, jitter: 0.015, pan })) return;
+      if (this._playSample('kill', { gain: 0.74, rate: ratio, jitter: 0.012, pan })) return;
       const note = PENTATONIC[Math.min(PENTATONIC.length - 1, 4 + (comboIndex % 5))];
-      this._tone(note, note * 0.996, 0.28, 'triangle', 0.11);
-      this._tone(note * 2, note * 2, 0.2, 'sine', 0.05, 0.01);
+      this._tone(note, note * 0.998, 0.28, 'sine', 0.1);
     }
 
     playFriendlyFire(pan = 0) {
-      this.duckBgm(0.68, 0.08, 0.2);
-      if (this._playSample('friendly_fire', { gain: 0.78, jitter: 0.02, pan })) return;
-      this._tone(783.99, 783.99, 0.34, 'sine', 0.11, 0);
-      this._tone(1174.66, 1174.66, 0.4, 'triangle', 0.1, 0.055);
+      this.duckBgm(0.72, 0.08, 0.2);
+      if (this._playSample('friendly_fire', { gain: 0.72, jitter: 0.015, pan })) return;
+      this._tone(783.99, 783.99, 0.3, 'sine', 0.09, 0);
+      this._tone(1174.66, 1174.66, 0.36, 'sine', 0.09, 0.065);
     }
 
     playGuard(pan = 0) {
-      if (this._playSample('guard', { gain: 0.7, jitter: 0.025, pan })) return;
-      this._tone(587.33, 587.33, 0.22, 'sine', 0.08);
-      this._tone(880, 880, 0.26, 'sine', 0.07, 0.035);
+      if (this._playSample('guard', { gain: 0.64, jitter: 0.02, pan })) return;
+      this._tone(587.33, 587.33, 0.24, 'sine', 0.07);
+      this._tone(880, 880, 0.28, 'sine', 0.06, 0.045);
     }
 
     playBlock(pan = 0) {
-      this.duckBgm(0.75, 0.06, 0.16);
-      if (this._playSample('block', { gain: 0.8, jitter: 0.04, pan })) return;
-      this._tone(987.77, 1318.5, 0.14, 'sine', 0.12);
-      this._noise(2600, 1800, 4.0, 0.05, 0.06);
+      this.duckBgm(0.78, 0.06, 0.16);
+      if (this._playSample('block', { gain: 0.72, jitter: 0.03, pan })) return;
+      this._tone(987.77, 1318.5, 0.16, 'sine', 0.1);
     }
 
     playEnemyAttack(pan = 0) {
-      if (this._playSample('enemy_attack', { gain: 0.68, jitter: 0.07, pan })) return;
-      this._noise(1500, 460, 1.9, 0.1, 0.1);
-      this._tone(310, 150, 0.09, 'sawtooth', 0.05);
+      if (this._playSample('enemy_attack', { gain: 0.62, jitter: 0.05, pan })) return;
+      this._tone(152, 62, 0.12, 'sine', 0.14);
     }
 
     playAllySlash(pan = 0) {
-      if (this._playSample('strike', { gain: 0.64, rate: 1.18, jitter: 0.04, pan })) return;
+      if (this._playSample('strike', { gain: 0.56, rate: 1.15, jitter: 0.035, pan })) return;
       this.playStrike(pan);
     }
 
     playAllyBow(pan = 0) {
-      if (this._playSample('ally_bow', { gain: 0.72, jitter: 0.05, pan })) return;
+      if (this._playSample('ally_bow', { gain: 0.64, jitter: 0.04, pan })) return;
       this.playStrike(pan);
     }
 
     playSynergy(pan = 0) {
-      this.duckBgm(0.68, 0.1, 0.24);
-      if (this._playSample('synergy', { gain: 0.74, jitter: 0.02, pan })) return;
-      this._tone(587.33, 587.33, 0.3, 'sine', 0.09);
-      this._tone(880, 880, 0.34, 'triangle', 0.08, 0.04);
-      this._tone(1174.66, 1174.66, 0.38, 'sine', 0.07, 0.08);
+      this.duckBgm(0.7, 0.1, 0.24);
+      if (this._playSample('synergy', { gain: 0.68, jitter: 0.015, pan })) return;
+      this._tone(587.33, 587.33, 0.3, 'sine', 0.08);
+      this._tone(880, 880, 0.34, 'sine', 0.07, 0.05);
+      this._tone(1174.66, 1174.66, 0.38, 'sine', 0.06, 0.1);
     }
 
     playExplosion(pan = 0) {
-      this.duckBgm(0.48, 0.15, 0.32);
-      if (this._playSample('explosion', { gain: 0.94, jitter: 0.04, pan })) return;
-      this._tone(100, 32, 0.34, 'sine', 0.28);
-      this._noise(900, 140, 0.9, 0.3, 0.22);
+      this.duckBgm(0.52, 0.16, 0.32);
+      if (this._playSample('explosion', { gain: 0.88, jitter: 0.03, pan })) return;
+      this._tone(122, 32, 0.38, 'sine', 0.24);
     }
 
     playPlayerHit(pan = 0) {
-      this.duckBgm(0.55, 0.12, 0.26);
-      if (this._playSample('player_hit', { gain: 0.88, jitter: 0.04, pan })) return;
-      this._tone(150, 58, 0.2, 'triangle', 0.22);
-      this._noise(520, 180, 1.5, 0.14, 0.14);
+      this.duckBgm(0.58, 0.12, 0.26);
+      if (this._playSample('player_hit', { gain: 0.8, jitter: 0.03, pan })) return;
+      this._tone(148, 46, 0.2, 'sine', 0.2);
     }
 
     playUndo() {
-      this._tone(659.25, 440, 0.16, 'sine', 0.09);
-      this._tone(493.88, 329.63, 0.18, 'triangle', 0.07, 0.05);
+      this._tone(659.25, 440, 0.16, 'sine', 0.075);
+      this._tone(493.88, 329.63, 0.18, 'sine', 0.055, 0.05);
     }
 
     playFloorClear() {
       const notes = [440, 587.33, 659.25, 880];
       notes.forEach((n, idx) => {
-        this._tone(n, n, 0.45, 'triangle', 0.09, idx * 0.075);
+        this._tone(n, n, 0.45, 'sine', 0.075, idx * 0.085);
       });
     }
 
     playVictory() {
       const notes = [293.66, 440, 587.33, 783.99, 880, 1174.66];
       notes.forEach((n, idx) => {
-        this._tone(n, n, 0.75, 'sine', 0.09, idx * 0.085);
-        this._tone(n * 0.5, n * 0.5, 0.85, 'triangle', 0.06, idx * 0.085);
+        this._tone(n, n, 0.75, 'sine', 0.08, idx * 0.09);
+        this._tone(n * 0.5, n * 0.5, 0.85, 'sine', 0.05, idx * 0.09);
       });
     }
 
     playDefeat() {
       const notes = [392.0, 329.63, 293.66, 220.0];
       notes.forEach((n, idx) => {
-        this._tone(n, n * 0.98, 0.45, 'triangle', 0.09, idx * 0.11);
+        this._tone(n, n * 0.98, 0.45, 'sine', 0.08, idx * 0.12);
       });
     }
   }
