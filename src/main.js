@@ -12,12 +12,17 @@
   const dom = {
     canvas: document.getElementById('gameCanvas'),
     lobbyOverlay: document.getElementById('lobbyOverlay'),
+    lobbyHeroProfile: document.getElementById('lobbyHeroProfile'),
+    lobbyHeroAvatar: document.getElementById('lobbyHeroAvatar'),
+    lobbyHeroTag: document.getElementById('lobbyHeroTag'),
     lobbyBestScore: document.getElementById('lobbyBestScore'),
     lobbyBestFloor: document.getElementById('lobbyBestFloor'),
     lobbyDailySeed: document.getElementById('lobbyDailySeed'),
     btnLobbyMusic: document.getElementById('btnLobbyMusic'),
     lobbyMusicLabel: document.getElementById('lobbyMusicLabel'),
     btnLobbyAiConfig: document.getElementById('btnLobbyAiConfig'),
+    btnLobbyHero: document.getElementById('btnLobbyHero'),
+    btnLobbySkin: document.getElementById('btnLobbySkin'),
     btnLobbyAiDock: document.getElementById('btnLobbyAiDock'),
     btnLobbyPuzzleQuick: document.getElementById('btnLobbyPuzzleQuick'),
     btnQuickStart: document.getElementById('btnQuickStart'),
@@ -27,6 +32,8 @@
     btnResumeMatch: document.getElementById('btnResumeMatch'),
     hudLayer: document.getElementById('hudLayer'),
     heroOrbWrap: document.getElementById('heroOrbWrap'),
+    hudHeroAvatar: document.getElementById('hudHeroAvatar'),
+    hudHeroName: document.getElementById('hudHeroName'),
     intentRingFill: document.getElementById('intentRingFill'),
     intentReadyTag: document.getElementById('intentReadyTag'),
     intentDiamonds: document.getElementById('intentDiamonds'),
@@ -34,6 +41,7 @@
     floorTag: document.getElementById('floorTag'),
     turnPill: document.getElementById('turnPill'),
     floorTitle: document.getElementById('floorTitle'),
+    affixBadge: document.getElementById('affixBadge'),
     floorDots: document.getElementById('floorDots'),
     hpPips: document.getElementById('hpPips'),
     hpNum: document.getElementById('hpNum'),
@@ -56,11 +64,14 @@
     btnPulse: document.getElementById('btnPulse'),
     btnGuard: document.getElementById('btnGuard'),
     btnUndo: document.getElementById('btnUndo'),
+    dashLabel: document.getElementById('dashLabel'),
+    pulseLabel: document.getElementById('pulseLabel'),
     dashCd: document.getElementById('dashCd'),
     pulseCd: document.getElementById('pulseCd'),
     guardInfo: document.getElementById('guardInfo'),
     undoCount: document.getElementById('undoCount'),
     btnAdvisor: document.getElementById('btnAdvisor'),
+    btnSkin: document.getElementById('btnSkin'),
     btnSpeed: document.getElementById('btnSpeed'),
     btnCodex: document.getElementById('btnCodex'),
     codexDrawer: document.getElementById('codexDrawer'),
@@ -102,6 +113,22 @@
   let armedAction = null;
   let armedCardType = null;
   let dragState = null;
+  let selectedHeroId = 'ink_blade';
+  let selectedSkinId = 'auto';
+  try {
+    const savedHero = localStorage.getItem('inkstep_hero_v2');
+    if (savedHero && C.HEROES && C.HEROES[savedHero]) selectedHeroId = savedHero;
+    const savedSkin = localStorage.getItem('inkstep_skin_v2');
+    if (savedSkin && (savedSkin === 'auto' || (C.BOARD_SKINS && C.BOARD_SKINS[savedSkin]))) selectedSkinId = savedSkin;
+  } catch (_) {}
+  renderer.setBoardSkin(selectedSkinId);
+
+  function syncLobbyHeroVisual() {
+    const hero = (C.HEROES && C.HEROES[selectedHeroId]) || C.HEROES.ink_blade;
+    if (dom.lobbyHeroAvatar) dom.lobbyHeroAvatar.src = hero.spriteFile;
+    if (dom.lobbyHeroTag) dom.lobbyHeroTag.textContent = hero.shortName;
+  }
+
   let selectedRelicId = null;
   let advisorBusy = false;
   let inMatch = false;
@@ -194,6 +221,7 @@
     dom.lobbyBestFloor.textContent = bestRecord.floor > 0 ? `第 ${bestRecord.floor} 阵` : '—';
     dom.lobbyDailySeed.textContent = `DAILY #${E.getDailySeed()}`;
     dom.btnResumeMatch.classList.toggle('hidden', !state || state.phase === 'defeat');
+    syncLobbyHeroVisual();
     syncAiStatusIndicators();
     syncMusicForState();
   }
@@ -295,6 +323,9 @@
     hideModal();
     enterMatchView();
     renderAllUi();
+    if (state.phase === 'player') {
+      renderer.playStageIntro(state);
+    }
 
     if (introBanner) {
       showToast(introBanner.headline, introBanner.tags || [], introBanner.tone || 'gold');
@@ -319,7 +350,8 @@
       }
       return;
     }
-    mountNewState(E.createGame({ mode }));
+    const useBranchingMap = mode === 'campaign' || mode === 'autochess';
+    mountNewState(E.createGame({ mode, heroId: selectedHeroId, useBranchingMap }));
   }
 
   function restartCurrentMatch() {
@@ -332,7 +364,8 @@
     } else if (state.mode === 'ai_custom') {
       showAiForgeModal();
     } else {
-      mountNewState(E.createGame({ mode: state.mode }));
+      const useBranchingMap = state.mode === 'campaign' || state.mode === 'autochess';
+      mountNewState(E.createGame({ mode: state.mode, heroId: selectedHeroId, useBranchingMap }));
     }
   }
 
@@ -368,7 +401,14 @@
     renderer.setInteraction({ activeMode, preview: null, inspectedEnemyId: null });
     renderTacticCards();
     if (activeMode === 'dash') {
-      showToast('选择青色格位发动「疾闪」', [{ text: '也可直接长拖主角', tone: 'jade' }], 'safe');
+      const hero = E.getHeroSpec(state);
+      const hint =
+        hero.id === 'frost_guqin'
+          ? '点选高亮敌兵发动「移星换斗」'
+          : hero.id === 'ember_artificer'
+          ? '点选高亮空地发动「烈焰跃斩」'
+          : '点选青色格位发动「疾闪」';
+      showToast(hint, [{ text: hero.skill1.name, tone: 'jade' }], 'safe');
     } else {
       hideToast();
     }
@@ -497,9 +537,17 @@
       headline = empowered ? `破势斩「${target ? target.name : '敌'}」` : `挥斩「${target ? target.name : '敌'}」`;
       if (empowered) tags.push({ text: '2伤+重退', tone: 'gold' });
     } else if (act.type === 'dash') {
-      headline = act.piercedIds.length > 0 ? `疾闪穿刺 ${act.piercedIds.length} 敌` : '疾闪位移';
+      const hero = E.getHeroSpec(state);
+      if (act.subkind === 'swap') headline = '移星换斗 · 互换敌位';
+      else if (act.subkind === 'leap') headline = `烈焰跃斩 · 震退 ${act.piercedIds.length} 敌`;
+      else headline = act.piercedIds.length > 0 ? `${hero.skill1.name}穿刺 ${act.piercedIds.length} 敌` : `${hero.skill1.name}位移`;
     } else if (act.type === 'pulse') {
-      headline = `震掌推退 ${act.targetIds.length} 敌`;
+      const hero = E.getHeroSpec(state);
+      headline = `${hero.skill2.name} · 命中 ${act.targetIds.length} 敌`;
+    } else if (act.type === 'ultimate') {
+      const hero = E.getHeroSpec(state);
+      headline = `满屏大招 · 「${hero.ult.name}」`;
+      tags.push({ text: '全屏终结技', tone: 'gold' });
     } else if (act.type === 'guard') {
       const shield = E.hasRelic(state, 'jade_guard') ? 2 : 1;
       headline = `静守 +${shield} 盾`;
@@ -829,12 +877,25 @@
     } else if (state.mode === 'ai_custom') {
       dom.floorTag.textContent = '定制';
       dom.turnPill.textContent = `R${String(state.turn).padStart(2, '0')}`;
+    } else if (state.useBranchingMap && !state.endless) {
+      dom.floorTag.textContent = `${state.journeyStep || state.floor}/${state.journeyTotal || C.JOURNEY_STEPS}`;
+      dom.turnPill.textContent = `R${String(state.turn).padStart(2, '0')}`;
     } else {
       dom.floorTag.textContent = state.endless ? `∞${state.floor}` : `${state.floor}/${C.CAMPAIGN_FLOORS}`;
       dom.turnPill.textContent = `R${String(state.turn).padStart(2, '0')}`;
     }
 
     dom.floorTitle.textContent = state.floorTitle;
+    if (dom.affixBadge) {
+      const af = C.BOARD_AFFIXES && state.affix && state.affix !== 'none' ? C.BOARD_AFFIXES[state.affix] : null;
+      if (af) {
+        dom.affixBadge.textContent = af.name;
+        dom.affixBadge.className = `crest-affix affix-${af.id}`;
+        dom.affixBadge.title = af.desc;
+      } else {
+        dom.affixBadge.className = 'crest-affix hidden';
+      }
+    }
     dom.scoreVal.textContent = String(state.score);
     dom.bestScoreVal.textContent = String(bestRecord.score);
     dom.goldVal.textContent = String(state.gold || 0);
@@ -874,10 +935,15 @@
       dom.shieldBadge.classList.add('hidden');
     }
 
+    const hero = E.getHeroSpec(state);
+    if (dom.hudHeroAvatar) dom.hudHeroAvatar.src = hero.spriteFile;
+    if (dom.hudHeroName) dom.hudHeroName.textContent = hero.shortName;
+
     const frac = Math.min(1, Math.max(0, momentum / 3));
     dom.intentRingFill.style.strokeDashoffset = String(RING_CIRCUMFERENCE * (1 - frac));
     dom.heroOrbWrap.classList.toggle('empowered', momentum >= 3);
     dom.intentReadyTag.classList.toggle('hidden', momentum < 3);
+    dom.intentReadyTag.textContent = momentum >= 3 ? '大招' : '破';
 
     if (dom.intentDiamonds) {
       dom.intentDiamonds.innerHTML = [0, 1, 2]
@@ -902,12 +968,13 @@
 
   function renderActionOrder() {
     const nodes = [];
+    const hero = E.getHeroSpec(state);
     const heroHpPct = Math.round((state.player.hp / Math.max(1, state.player.maxHp)) * 100);
     nodes.push(`
-      <div class="ao-node is-hero" data-unit="player" title="墨剑客 · 当前行动 (${state.player.hp}/${state.player.maxHp} 血)">
+      <div class="ao-node is-hero" data-unit="player" title="${hero.name} · 当前行动 (${state.player.hp}/${state.player.maxHp} 血)">
         <span class="ao-idx">1</span>
         <div class="ao-portrait">
-          <img src="assets/sprites/hero.png" alt="墨剑客" />
+          <img src="${hero.spriteFile}" alt="${hero.shortName}" />
           <div class="ao-hp-bar"><div class="ao-hp-fill" style="width:${heroHpPct}%"></div></div>
         </div>
       </div>
@@ -1019,6 +1086,12 @@
     dom.pulseCd.textContent = pulseCd > 0 ? String(pulseCd) : '';
     dom.pulseCd.classList.toggle('hidden', pulseCd === 0);
 
+    const hero = E.getHeroSpec(state);
+    if (dom.dashLabel) dom.dashLabel.textContent = hero.skill1.short;
+    if (dom.pulseLabel) dom.pulseLabel.textContent = hero.skill2.short;
+    dom.btnDash.setAttribute('data-tip', `${hero.skill1.name} [Q]：${hero.skill1.desc}`);
+    dom.btnPulse.setAttribute('data-tip', `${hero.skill2.name} [E]：${hero.skill2.desc}`);
+
     const guardVal = E.hasRelic(state, 'jade_guard') ? 2 : 1;
     dom.guardInfo.textContent = `盾+${guardVal}`;
     dom.undoCount.textContent = state.undoLeft > 0 ? `悔 ${state.undoLeft}` : '已用';
@@ -1070,9 +1143,289 @@
 
   function syncModalForPhase() {
     if (state.phase === 'relic_choice') showRelicModal();
+    else if (state.phase === 'map_choice') showRouteMapModal();
+    else if (state.phase === 'event_choice') showEventModal();
+    else if (state.phase === 'market_choice') showMarketModal();
     else if (state.phase === 'victory') showVictoryModal();
     else if (state.phase === 'defeat') showDefeatModal();
     else hideModal();
+  }
+
+  function showHeroPickerModal() {
+    dom.modalTitle.textContent = '切换出战弈者';
+    dom.modalSubtitle.textContent = '每位角色拥有独立棋艺技能与满屏终结技特效（随时可在大厅切换）';
+
+    dom.modalBody.innerHTML = `
+      <div class="hero-roster-list">
+        ${C.HERO_ORDER.map((hid) => {
+          const h = C.HEROES[hid];
+          const active = hid === selectedHeroId;
+          return `
+            <button type="button" class="hero-pick-card ${active ? 'active' : ''}" data-hero="${hid}" style="--hero-accent:${h.accent}">
+              <div class="hero-pick-portrait">
+                <img src="${h.spriteFile}" alt="${h.name}" />
+              </div>
+              <div class="hero-pick-meta">
+                <div class="hero-pick-head">
+                  <span class="hero-pick-name">${h.name}</span>
+                  <span class="hero-pick-role">${h.title}</span>
+                </div>
+                <div class="hero-pick-skills"><b>[Q] ${h.skill1.name}</b>：${h.skill1.desc}</div>
+                <div class="hero-pick-skills"><b>[E] ${h.skill2.name}</b>：${h.skill2.desc}</div>
+                <div class="hero-pick-ult">✦ 满屏大招「${h.ult.name}」：${h.ult.desc}</div>
+              </div>
+            </button>
+          `;
+        }).join('')}
+      </div>
+    `;
+
+    dom.modalActions.innerHTML = `<button type="button" class="hsr-confirm-btn sm" id="btnCloseHeroModal">确认出战</button>`;
+    dom.modalBackdrop.classList.remove('hidden');
+
+    dom.modalBody.querySelectorAll('.hero-pick-card').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        selectedHeroId = btn.getAttribute('data-hero');
+        try { localStorage.setItem('inkstep_hero_v2', selectedHeroId); } catch (_) {}
+        audio.playGuard();
+        syncLobbyHeroVisual();
+        showHeroPickerModal();
+      });
+    });
+    document.getElementById('btnCloseHeroModal').addEventListener('click', () => {
+      audio.playUiClick();
+      hideModal();
+    });
+  }
+
+  function showSkinPickerModal() {
+    dom.modalTitle.textContent = '棋盘四季皮肤';
+    dom.modalSubtitle.textContent = '传世青瓷古玉经典款 + 春夏秋冬四季雅韵，随时切换立刻生效';
+
+    const items = [
+      { id: 'auto', name: '四季轮回（自动）', tag: '随演武幕次自动切换春夏秋冬', backdrop: 'assets/skins/skin_spring.jpg' },
+      ...C.SKIN_ORDER.map((sid) => ({
+        id: sid,
+        name: C.BOARD_SKINS[sid].name,
+        tag: C.BOARD_SKINS[sid].seasonTag,
+        backdrop: C.BOARD_SKINS[sid].backdrop,
+      })),
+    ];
+
+    dom.modalBody.innerHTML = `
+      <div class="skin-grid">
+        ${items
+          .map(
+            (s) => `
+          <button type="button" class="skin-card ${selectedSkinId === s.id ? 'active' : ''}" data-skin="${s.id}">
+            <div class="skin-preview" style="background-image:url('${s.backdrop}')"></div>
+            <div class="skin-info">
+              <div class="skin-name">${s.name}</div>
+              <div class="skin-tag">${s.tag}</div>
+            </div>
+          </button>
+        `
+          )
+          .join('')}
+      </div>
+    `;
+
+    dom.modalActions.innerHTML = `<button type="button" class="hsr-confirm-btn sm" id="btnCloseSkinModal">完成</button>`;
+    dom.modalBackdrop.classList.remove('hidden');
+
+    dom.modalBody.querySelectorAll('.skin-card').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        selectedSkinId = btn.getAttribute('data-skin');
+        try { localStorage.setItem('inkstep_skin_v2', selectedSkinId); } catch (_) {}
+        renderer.setBoardSkin(selectedSkinId);
+        audio.playGuard();
+        showSkinPickerModal();
+      });
+    });
+    document.getElementById('btnCloseSkinModal').addEventListener('click', () => {
+      audio.playUiClick();
+      hideModal();
+    });
+  }
+
+  function showRouteMapModal() {
+    const step = state.journeyStep || state.floor;
+    const total = state.journeyTotal || C.JOURNEY_STEPS;
+    const act = Math.min(3, Math.ceil((step + 1) / 3));
+    const actNames = { 1: '第一幕 · 落樱入局', 2: '第二幕 · 碧荷烟雨', 3: '第三幕 · 丹枫墨王' };
+    const routes = state.pendingRoutes || [];
+    const icons = { battle: '⚔', elite: '☠', event: '✦', market: '❖', boss: '👑' };
+
+    dom.modalTitle.textContent = '天机棋路 · 择道而行';
+    dom.modalSubtitle.textContent = `${actNames[act] || ''} · 进度 ${step}/${total} · 血量 ${state.player.hp}/${state.player.maxHp} · 墨玉 ◆${state.gold || 0}`;
+
+    let pips = '';
+    for (let i = 1; i <= total; i++) {
+      const cls = ['route-pip'];
+      if (i <= step) cls.push('done');
+      else if (i === step + 1) cls.push('now');
+      if (i % 3 === 0) cls.push('boss');
+      pips += `<span class="${cls.join(' ')}"></span>`;
+    }
+
+    dom.modalBody.innerHTML = `
+      <div class="route-progress">${pips}</div>
+      <div class="route-list">
+        ${routes
+          .map((r) => {
+            const af = r.affix && r.affix !== 'none' && C.BOARD_AFFIXES[r.affix] ? ` · 词缀【${C.BOARD_AFFIXES[r.affix].name}】` : '';
+            return `
+              <button type="button" class="route-card kind-${r.kind}" data-route="${r.id}">
+                <span class="route-icon">${icons[r.kind] || '⚔'}</span>
+                <div class="route-meta">
+                  <div class="route-top">
+                    <span class="route-badge">${r.badge}${af}</span>
+                    <span class="route-title">${r.title}</span>
+                  </div>
+                  <div class="route-desc">${r.subtitle}</div>
+                  <div class="route-reward">战利：${r.reward}</div>
+                </div>
+              </button>
+            `;
+          })
+          .join('')}
+      </div>
+    `;
+    dom.modalActions.innerHTML = '';
+    dom.modalBackdrop.classList.remove('hidden');
+
+    dom.modalBody.querySelectorAll('.route-card').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        audio.playUiClick();
+        const next = E.selectRouteNode(state, btn.getAttribute('data-route'));
+        if (next.phase === 'player') {
+          mountNewState(next);
+        } else {
+          state = next;
+          renderAllUi();
+          syncModalForPhase();
+        }
+      });
+    });
+  }
+
+  function showEventModal() {
+    const ev = state.activeEvent;
+    if (!ev) return;
+    dom.modalTitle.textContent = `仙舟奇遇 · ${ev.title}`;
+    dom.modalSubtitle.textContent = ev.subtitle;
+
+    dom.modalBody.innerHTML = `
+      <div class="event-story">${ev.desc}</div>
+      <div class="event-choice-list">
+        ${ev.choices
+          .map((ch) => {
+            const disabled = ch.id === 'gold_relic' && (state.gold || 0) < 25 ? 'disabled' : '';
+            return `
+              <button type="button" class="event-choice-btn" data-choice="${ch.id}" ${disabled}>
+                <strong>${ch.label}</strong>
+                <span>${ch.desc}</span>
+              </button>
+            `;
+          })
+          .join('')}
+      </div>
+    `;
+    dom.modalActions.innerHTML = '';
+    dom.modalBackdrop.classList.remove('hidden');
+
+    dom.modalBody.querySelectorAll('.event-choice-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        audio.playGuard();
+        state = E.resolveEventChoice(state, btn.getAttribute('data-choice'));
+        renderAllUi();
+        syncModalForPhase();
+      });
+    });
+  }
+
+  function showMarketModal() {
+    const cards = (state.pendingRelics || []).map((id) => C.RELICS.find((r) => r.id === id)).filter(Boolean);
+    const rosterCount = (state.allyRoster || []).length;
+    const canHeal = (state.gold || 0) >= 20 && state.player.hp < state.player.maxHp;
+
+    dom.modalTitle.textContent = '流云墨玉坊 · 市集整备';
+    dom.modalSubtitle.textContent = `持有墨玉 ◆${state.gold || 0} · 血量 ${state.player.hp}/${state.player.maxHp} · 自由采购后继续前行`;
+
+    dom.modalBody.innerHTML = `
+      <div class="blessing-grid">
+        ${
+          cards.length > 0
+            ? cards
+                .map((r) => {
+                  const pathInfo = C.PATHS[r.path] || C.PATHS.destruction;
+                  return `
+                    <button type="button" class="blessing-card path-${r.path}" data-buy-relic="${r.id}" ${(state.gold || 0) < 26 ? 'disabled' : ''}>
+                      <div class="blessing-art-wrap"><img src="${pathInfo.art}" alt="${pathInfo.name}" /></div>
+                      <div class="blessing-content">
+                        <span class="blessing-path-tag">${r.tag} · 售价 ◆26</span>
+                        <h3 class="blessing-name">${r.name}</h3>
+                        <p class="blessing-desc">${r.desc}</p>
+                      </div>
+                    </button>
+                  `;
+                })
+                .join('')
+            : '<p class="ai-note">货架已空，可继续整备或启程前行。</p>'
+        }
+      </div>
+      <div class="shop-strip">
+        <div class="shop-wallet"><span>◆ 墨玉 <b>${state.gold || 0}</b></span><span class="shop-roster">助战弈子 ${rosterCount}/2</span></div>
+        <div class="shop-btns">
+          <button type="button" class="shop-btn" id="btnMktHeal" ${canHeal ? '' : 'disabled'}>♥ 淬炼回血 ◆20</button>
+          <button type="button" class="shop-btn ally-btn" id="btnMktBlade" ${rosterCount < 2 && state.gold >= 35 ? '' : 'disabled'}>＋ 青瓷剑侍 ◆35</button>
+          <button type="button" class="shop-btn ally-btn" id="btnMktArcher" ${rosterCount < 2 && state.gold >= 40 ? '' : 'disabled'}>＋ 机关灵弩 ◆40</button>
+        </div>
+      </div>
+    `;
+    dom.modalActions.innerHTML = `<button type="button" class="hsr-confirm-btn" id="btnLeaveMarket">整备完毕 · 择路前行</button>`;
+    dom.modalBackdrop.classList.remove('hidden');
+
+    dom.modalBody.querySelectorAll('[data-buy-relic]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = E.buyMarketRelic(state, btn.getAttribute('data-buy-relic'));
+        if (!next) return;
+        audio.playGuard();
+        state = next;
+        renderAllUi();
+        showMarketModal();
+      });
+    });
+    document.getElementById('btnMktHeal').addEventListener('click', () => {
+      const next = E.healInShop(state);
+      if (!next) return;
+      audio.playGuard();
+      state = next;
+      renderAllUi();
+      showMarketModal();
+    });
+    document.getElementById('btnMktBlade').addEventListener('click', () => {
+      const next = E.buyAlly(state, 'ally_blade');
+      if (!next) return;
+      audio.playGuard();
+      state = next;
+      renderAllUi();
+      showMarketModal();
+    });
+    document.getElementById('btnMktArcher').addEventListener('click', () => {
+      const next = E.buyAlly(state, 'ally_archer');
+      if (!next) return;
+      audio.playGuard();
+      state = next;
+      renderAllUi();
+      showMarketModal();
+    });
+    document.getElementById('btnLeaveMarket').addEventListener('click', () => {
+      audio.playUiClick();
+      state = E.finishMarket(state);
+      renderAllUi();
+      syncModalForPhase();
+    });
   }
 
   function showRelicModal() {
@@ -1148,17 +1501,15 @@
     function applySelectedRelic() {
       if (!selectedRelicId) return;
       audio.playUiClick();
-      state = E.chooseRelic(state, selectedRelicId);
+      const next = E.chooseRelic(state, selectedRelicId);
       selectedRelicId = null;
-      validActions = E.getValidPlayerActions(state);
-      activeMode = 'default';
-      clearArmed();
-      renderer.syncState(state, validActions);
-      renderer.setInteraction({ activeMode, validActions, preview: null, inspectedEnemyId: null, aiBeacon: null });
-      hideModal();
-      renderAllUi();
-      syncMusicForState();
-      hideToast();
+      if (next.phase === 'map_choice') {
+        state = next;
+        renderAllUi();
+        syncModalForPhase();
+        return;
+      }
+      mountNewState(next);
     }
 
     dom.modalBody.querySelectorAll('.blessing-card').forEach((card) => {
@@ -1492,6 +1843,43 @@
     }
   }
 
+  if (dom.lobbyHeroProfile) {
+    dom.lobbyHeroProfile.addEventListener('click', () => {
+      audio.playUiClick();
+      showHeroPickerModal();
+    });
+  }
+  if (dom.btnLobbyHero) {
+    dom.btnLobbyHero.addEventListener('click', () => {
+      audio.playUiClick();
+      showHeroPickerModal();
+    });
+  }
+  if (dom.btnLobbySkin) {
+    dom.btnLobbySkin.addEventListener('click', () => {
+      audio.playUiClick();
+      showSkinPickerModal();
+    });
+  }
+  if (dom.btnSkin) {
+    dom.btnSkin.addEventListener('click', () => {
+      audio.playUiClick();
+      showSkinPickerModal();
+    });
+  }
+  if (dom.heroOrbWrap) {
+    dom.heroOrbWrap.addEventListener('click', () => {
+      if (!inMatch || renderer.isAnimating || state.phase !== 'player') return;
+      const ultAct = validActions.find((a) => a.type === 'ultimate');
+      if (ultAct) {
+        commitAction(ultAct);
+      } else {
+        const hero = E.getHeroSpec(state);
+        showToast(`${hero.ult.name}（能量 ${state.player.momentum || 0}/3）`, [{ text: '进攻或斩杀蓄满 3 层释放满屏大招', tone: 'gold' }], 'gold');
+      }
+    });
+  }
+
   dom.btnDash.addEventListener('click', toggleDashMode);
   dom.btnPulse.addEventListener('click', () => handleTacticCardTap('pulse'));
   dom.btnPulse.addEventListener('mouseenter', () => previewButtonAction('pulse'));
@@ -1613,6 +2001,12 @@
       e.preventDefault();
       const act = validActions.find((a) => a.type === 'guard');
       if (act) commitAction(act);
+      return;
+    }
+    if (key === 'r') {
+      e.preventDefault();
+      const ultAct = validActions.find((a) => a.type === 'ultimate');
+      if (ultAct) commitAction(ultAct);
       return;
     }
     if (key === 'z') {

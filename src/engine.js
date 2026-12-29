@@ -15,9 +15,13 @@
   const {
     BOARD_SIZE,
     CAMPAIGN_FLOORS,
+    JOURNEY_STEPS,
     TILE,
     DIRS,
     DIAG_DIRS,
+    HEROES,
+    BOARD_AFFIXES,
+    ROGUELIKE_EVENTS,
     PATHS,
     ENEMY_TYPES,
     ALLY_TYPES,
@@ -26,6 +30,11 @@
     PUZZLES,
     SKILLS,
   } = C;
+
+  function getHeroSpec(state) {
+    const id = (state && (state.heroId || (state.player && state.player.heroId))) || 'ink_blade';
+    return (HEROES && HEROES[id]) || HEROES.ink_blade;
+  }
 
   // Deterministic PRNG (Mulberry32)
   function createRng(seed) {
@@ -74,15 +83,20 @@
   }
 
   function getPushDistance(state) {
-    return hasRelic(state, 'heavy_palm') ? 2 : 1;
+    const base = hasRelic(state, 'heavy_palm') ? 2 : 1;
+    const iceBonus = state && state.affix === 'ice_slide' ? 1 : 0;
+    return base + iceBonus;
   }
 
   function getDashMaxCooldown(state) {
-    return Math.max(1, SKILLS.dash.baseCooldown - (hasRelic(state, 'shadow_step') ? 1 : 0));
+    const hero = getHeroSpec(state);
+    const base = hero && hero.skill1 ? hero.skill1.baseCooldown : SKILLS.dash.baseCooldown;
+    return Math.max(1, base - (hasRelic(state, 'shadow_step') ? 1 : 0));
   }
 
-  function getPulseMaxCooldown() {
-    return SKILLS.pulse.baseCooldown;
+  function getPulseMaxCooldown(state) {
+    const hero = getHeroSpec(state);
+    return hero && hero.skill2 ? hero.skill2.baseCooldown : SKILLS.pulse.baseCooldown;
   }
 
   function getLivingEnemies(state) {
@@ -107,16 +121,16 @@
   }
 
   function isWalkableFloor(board, x, y) {
-    return inBounds(x, y) && board[y][x] === TILE.FLOOR;
+    return inBounds(x, y) && (board[y][x] === TILE.FLOOR || board[y][x] === TILE.THUNDER);
   }
 
-  // Verify all FLOOR tiles are connected via orthogonal steps
+  // Verify all walkable FLOOR/THUNDER tiles are connected via orthogonal steps
   function areAllFloorsConnected(board) {
     let start = null;
     let totalFloor = 0;
     for (let y = 0; y < BOARD_SIZE; y++) {
       for (let x = 0; x < BOARD_SIZE; x++) {
-        if (board[y][x] === TILE.FLOOR) {
+        if (board[y][x] === TILE.FLOOR || board[y][x] === TILE.THUNDER) {
           totalFloor++;
           if (!start) start = { x, y };
         }
@@ -388,10 +402,20 @@
     };
   }
 
-  // Generate a balanced, connected, guaranteed-fair floor layout
-  function generateFloorState(baseState, floor, seed) {
+  // Generate a balanced, connected, guaranteed-fair floor layout (with optional Board Affix & Elite modifiers!)
+  function generateFloorState(baseState, floor, seed, nodeMeta = null) {
     const config = getFloorConfig(floor);
-    const rng = createRng(seed + floor * 7919);
+    const rng = createRng(seed + floor * 7919 + (nodeMeta && nodeMeta.salt ? nodeMeta.salt : 0));
+    const affixId = (nodeMeta && nodeMeta.affix) || (baseState.mode === 'daily' ? ['ice_slide', 'thunder_eye', 'wind_boost'][seed % 3] : 'none');
+    const isElite = Boolean(nodeMeta && nodeMeta.kind === 'elite');
+    const isActBoss = Boolean((nodeMeta && nodeMeta.kind === 'boss') || config.isBossFloor);
+    const enemyList = [...config.enemies];
+    if (isActBoss && !enemyList.includes('boss')) {
+      enemyList[0] = 'boss';
+    }
+    if (isElite && enemyList.length < 5) {
+      enemyList.push(floor >= 4 ? 'cinder' : 'archer');
+    }
 
     for (let attempt = 0; attempt < 80; attempt++) {
       const board = Array.from({ length: BOARD_SIZE }, () => Array(BOARD_SIZE).fill(TILE.FLOOR));
@@ -466,8 +490,8 @@
         [floorTiles[i], floorTiles[j]] = [floorTiles[j], floorTiles[i]];
       }
 
-      for (let idx = 0; idx < config.enemies.length; idx++) {
-        const type = config.enemies[idx];
+      for (let idx = 0; idx < enemyList.length; idx++) {
+        const type = enemyList[idx];
         const spec = ENEMY_TYPES[type];
         let spot = null;
 
@@ -479,7 +503,6 @@
             const d = manhattan(t.x, t.y, px, py);
             if (d < 2) return false;
             if (type === 'archer' && d < 3) return false;
-            // Prefer enemies spawning in upper/flank zones on Turn 1
             return true;
           });
         }
@@ -489,6 +512,7 @@
           break;
         }
         occupied.add(`${spot.x},${spot.y}`);
+        const extraHp = (isElite && idx === 0 ? 1 : 0) + ((baseState.ascension || 0) >= 2 && idx === 0 ? 1 : 0);
         enemies.push({
           id: `e_${floor}_${idx + 1}`,
           type,
@@ -496,8 +520,8 @@
           glyph: spec.glyph,
           x: spot.x,
           y: spot.y,
-          hp: spec.maxHp,
-          maxHp: spec.maxHp,
+          hp: spec.maxHp + extraHp,
+          maxHp: spec.maxHp + extraHp,
           heavy: Boolean(spec.heavy),
           order: idx + 1,
           intent: null,
@@ -506,11 +530,28 @@
 
       if (!spawnOk) continue;
 
+      if (affixId === 'thunder_eye') {
+        let placed = 0;
+        for (const c of terrainCandidates) {
+          if (placed >= 2) break;
+          if (
+            board[c.y][c.x] === TILE.FLOOR &&
+            !occupied.has(`${c.x},${c.y}`) &&
+            c.x >= 1 && c.x <= 4 && c.y >= 1 && c.y <= 4
+          ) {
+            board[c.y][c.x] = TILE.THUNDER;
+            placed++;
+          }
+        }
+      }
+
       const nextState = cloneState(baseState);
       nextState.floor = floor;
-      nextState.floorTitle = config.title;
-      nextState.floorSubtitle = config.subtitle;
-      nextState.isBossFloor = Boolean(config.isBossFloor);
+      nextState.affix = affixId;
+      nextState.isEliteFloor = isElite;
+      nextState.floorTitle = (nodeMeta && nodeMeta.title) || (isElite ? `精英 · ${config.title}` : config.title);
+      nextState.floorSubtitle = (nodeMeta && nodeMeta.subtitle) || (BOARD_AFFIXES[affixId] && affixId !== 'none' ? `${BOARD_AFFIXES[affixId].name} · ${BOARD_AFFIXES[affixId].tag}` : config.subtitle);
+      nextState.isBossFloor = isActBoss;
       nextState.board = board;
       nextState.enemies = enemies;
       nextState.turn = 1;
@@ -518,15 +559,21 @@
       nextState.undoLeft = 1;
       nextState.undoSnapshot = null;
       nextState.pendingRelics = [];
+      nextState.pendingRoutes = [];
+      nextState.activeEvent = null;
       nextState.player.x = px;
       nextState.player.y = py;
-      nextState.player.shield = hasRelic(nextState, 'first_strike') ? 1 : 0;
+      nextState.player.shield = (hasRelic(nextState, 'first_strike') ? 1 : 0) + (nextState.nextFloorBonusShield || 0);
+      nextState.nextFloorBonusShield = 0;
+      if (nextState.nextFloorStartFullUlt) {
+        nextState.player.momentum = 3;
+        nextState.nextFloorStartFullUlt = false;
+      }
       if (hasRelic(nextState, 'first_strike')) {
         nextState.player.momentum = Math.min(3, Math.max(1, nextState.player.momentum || 0));
         nextState.player.cooldowns.dash = 0;
         nextState.player.cooldowns.pulse = 0;
       } else {
-        // Light reset between floors so player never starts completely dry
         nextState.player.cooldowns.dash = Math.min(nextState.player.cooldowns.dash, 1);
         nextState.player.cooldowns.pulse = Math.min(nextState.player.cooldowns.pulse, 1);
       }
@@ -658,8 +705,20 @@
         ? getDailySeed()
         : Date.now() & 0x7fffffff;
 
+    const heroId = options.heroId && HEROES[options.heroId] ? options.heroId : 'ink_blade';
+    const heroSpec = HEROES[heroId];
+    const useBranchingMap = Boolean(options.useBranchingMap);
+    const ascension = Math.max(0, Math.min(3, Number(options.ascension) || 0));
+
     const baseState = {
-      mode, // 'campaign' | 'autochess' | 'puzzle' | 'daily' | 'ai_custom'
+      mode,
+      heroId,
+      useBranchingMap,
+      ascension,
+      journeyStep: 1,
+      journeyTotal: useBranchingMap ? JOURNEY_STEPS : CAMPAIGN_FLOORS,
+      affix: 'none',
+      isEliteFloor: false,
       seed,
       floor: 1,
       floorTitle: '',
@@ -671,21 +730,24 @@
       puzzleParTurns: 0,
       puzzleHint: '',
       turn: 1,
-      phase: 'player', // 'player' | 'relic_choice' | 'victory' | 'defeat'
+      phase: 'player',
       board: [],
-      gold: mode === 'autochess' ? 30 : 15,
+      gold: mode === 'autochess' ? 30 : 18,
       rerollCost: 18,
       tookDamageLastTurn: false,
+      nextFloorBonusShield: 0,
+      nextFloorStartFullUlt: false,
       player: {
         id: 'player',
-        name: '墨剑客',
-        glyph: '剑',
+        heroId,
+        name: heroSpec.shortName,
+        glyph: heroSpec.glyph,
         x: 2,
         y: 4,
-        hp: 5,
-        maxHp: 5,
+        hp: heroSpec.maxHp,
+        maxHp: heroSpec.maxHp,
         shield: 0,
-        momentum: 0, // 剑意 0..3: at 3, next Strike becomes 破势斩 (2 DMG + extra knockback)
+        momentum: 0,
         cooldowns: { dash: 0, pulse: 0 },
       },
       allyRoster: mode === 'autochess' ? ['ally_blade'] : [],
@@ -693,6 +755,8 @@
       enemies: [],
       relics: [],
       pendingRelics: [],
+      pendingRoutes: [],
+      activeEvent: null,
       undoLeft: 1,
       undoSnapshot: null,
       score: 0,
@@ -905,16 +969,16 @@
     return st;
   }
 
-  // List all legal player actions for current state
   function getValidPlayerActions(state) {
     if (state.phase !== 'player' || state.player.hp <= 0) return [];
     const actions = [];
     const p = state.player;
+    const hero = getHeroSpec(state);
+    const s1Kind = (hero.skill1 && hero.skill1.kind) || 'dash';
+    const s2Kind = (hero.skill2 && hero.skill2.kind) || 'pulse';
 
-    // 1. Guard (Wait in place)
     actions.push({ type: 'guard', x: p.x, y: p.y });
 
-    // 2. Adjacent Move or Strike+Shove (never strike own allies!)
     for (const d of DIRS) {
       const nx = p.x + d.dx;
       const ny = p.y + d.dy;
@@ -922,47 +986,87 @@
       const occ = getUnitAt(state, nx, ny);
       if (occ && occ.id !== 'player' && !occ.isAlly) {
         actions.push({ type: 'strike', x: nx, y: ny, dx: d.dx, dy: d.dy, targetId: occ.id });
-      } else if (!occ && state.board[ny][nx] === TILE.FLOOR) {
+      } else if (!occ && isWalkableFloor(state.board, nx, ny)) {
         actions.push({ type: 'move', x: nx, y: ny, dx: d.dx, dy: d.dy });
       }
     }
 
-    // 3. Flash Dash (2..4 tiles orthogonal, passes over enemies/allies & abyss, blocked by pillars, lands on empty FLOOR; never harms allies)
     if (p.cooldowns.dash === 0) {
-      for (const d of DIRS) {
-        const piercedIds = [];
-        for (let step = 1; step <= SKILLS.dash.maxRange; step++) {
-          const nx = p.x + d.dx * step;
-          const ny = p.y + d.dy * step;
-          if (!inBounds(nx, ny) || state.board[ny][nx] === TILE.PILLAR) break;
-          const occ = getUnitAt(state, nx, ny);
-          if (occ && occ.id !== 'player') {
-            if (!occ.isAlly) piercedIds.push(occ.id);
-          } else if (step >= SKILLS.dash.minRange && state.board[ny][nx] === TILE.FLOOR) {
-            actions.push({
-              type: 'dash',
-              x: nx,
-              y: ny,
-              dx: d.dx,
-              dy: d.dy,
-              steps: step,
-              piercedIds: [...piercedIds],
-            });
+      if (s1Kind === 'swap') {
+        for (const e of getLivingEnemies(state)) {
+          const dist = manhattan(p.x, p.y, e.x, e.y);
+          if (dist >= 2 && dist <= 5) {
+            actions.push({ type: 'dash', subkind: 'swap', x: e.x, y: e.y, targetId: e.id, piercedIds: [e.id] });
+          }
+        }
+      } else if (s1Kind === 'leap') {
+        for (let y = 0; y < BOARD_SIZE; y++) {
+          for (let x = 0; x < BOARD_SIZE; x++) {
+            const dist = manhattan(p.x, p.y, x, y);
+            if (dist >= 2 && dist <= 3 && isWalkableFloor(state.board, x, y) && !getUnitAt(state, x, y)) {
+              const adj = DIRS.map((d) => getUnitAt(state, x + d.dx, y + d.dy))
+                .filter((u) => u && u.id !== 'player' && !u.isAlly)
+                .map((u) => u.id);
+              actions.push({ type: 'dash', subkind: 'leap', x, y, dx: Math.sign(x - p.x), dy: Math.sign(y - p.y), piercedIds: adj });
+            }
+          }
+        }
+      } else {
+        for (const d of DIRS) {
+          const piercedIds = [];
+          for (let step = 1; step <= SKILLS.dash.maxRange; step++) {
+            const nx = p.x + d.dx * step;
+            const ny = p.y + d.dy * step;
+            if (!inBounds(nx, ny) || state.board[ny][nx] === TILE.PILLAR) break;
+            const occ = getUnitAt(state, nx, ny);
+            if (occ && occ.id !== 'player') {
+              if (!occ.isAlly) piercedIds.push(occ.id);
+            } else if (step >= SKILLS.dash.minRange && isWalkableFloor(state.board, nx, ny)) {
+              actions.push({
+                type: 'dash',
+                subkind: 'dash',
+                x: nx,
+                y: ny,
+                dx: d.dx,
+                dy: d.dy,
+                steps: step,
+                piercedIds: [...piercedIds],
+              });
+            }
           }
         }
       }
     }
 
-    // 4. Ink Pulse (available if off cooldown and at least 1 enemy is orthogonally adjacent)
     if (p.cooldowns.pulse === 0) {
-      const adjEnemyIds = [];
-      for (const d of DIRS) {
-        const occ = getUnitAt(state, p.x + d.dx, p.y + d.dy);
-        if (occ && occ.id !== 'player' && !occ.isAlly) adjEnemyIds.push(occ.id);
+      if (s2Kind === 'pull') {
+        const lineTargets = getLivingEnemies(state)
+          .filter((e) => (e.x === p.x || e.y === p.y) && manhattan(p.x, p.y, e.x, e.y) >= 2 && hasClearLine(state.board, p.x, p.y, e.x, e.y))
+          .map((e) => e.id);
+        if (lineTargets.length > 0) {
+          actions.push({ type: 'pulse', subkind: 'pull', x: p.x, y: p.y, targetIds: lineTargets });
+        }
+      } else if (s2Kind === 'nova') {
+        const novaTargets = getLivingEnemies(state)
+          .filter((e) => manhattan(p.x, p.y, e.x, e.y) <= 2)
+          .map((e) => e.id);
+        if (novaTargets.length > 0) {
+          actions.push({ type: 'pulse', subkind: 'nova', x: p.x, y: p.y, targetIds: novaTargets });
+        }
+      } else {
+        const adjEnemyIds = [];
+        for (const d of DIRS) {
+          const occ = getUnitAt(state, p.x + d.dx, p.y + d.dy);
+          if (occ && occ.id !== 'player' && !occ.isAlly) adjEnemyIds.push(occ.id);
+        }
+        if (adjEnemyIds.length > 0) {
+          actions.push({ type: 'pulse', subkind: 'pulse', x: p.x, y: p.y, targetIds: adjEnemyIds });
+        }
       }
-      if (adjEnemyIds.length > 0) {
-        actions.push({ type: 'pulse', x: p.x, y: p.y, targetIds: adjEnemyIds });
-      }
+    }
+
+    if ((p.momentum || 0) >= 3 && getLivingEnemies(state).length > 0) {
+      actions.push({ type: 'ultimate', x: p.x, y: p.y, heroId: hero.id });
     }
 
     return actions;
@@ -1047,10 +1151,13 @@
       events.push({ type: 'synergy_trigger', path: 'hunt', x: state.player.x, y: state.player.y });
     }
 
-    if (hasRelic(state, 'tailwind')) {
-      state.player.cooldowns.dash = Math.max(0, state.player.cooldowns.dash - 1);
-      state.player.cooldowns.pulse = Math.max(0, state.player.cooldowns.pulse - 1);
-      events.push({ type: 'relic_trigger', relicId: 'tailwind', x: state.player.x, y: state.player.y });
+    if (hasRelic(state, 'tailwind') || state.affix === 'wind_boost') {
+      const cdCut = (hasRelic(state, 'tailwind') ? 1 : 0) + (state.affix === 'wind_boost' ? 1 : 0);
+      state.player.cooldowns.dash = Math.max(0, state.player.cooldowns.dash - cdCut);
+      state.player.cooldowns.pulse = Math.max(0, state.player.cooldowns.pulse - cdCut);
+      if (hasRelic(state, 'tailwind')) {
+        events.push({ type: 'relic_trigger', relicId: 'tailwind', x: state.player.x, y: state.player.y });
+      }
     }
 
     events.push({
@@ -1188,7 +1295,7 @@
         break;
       }
 
-      // Empty floor tile: slide smoothly
+      // Empty floor tile: slide smoothly (and trigger Thunder Eye lightning if enemy slides onto TILE.THUNDER!)
       const fromX = unit.x;
       const fromY = unit.y;
       unit.x = nx;
@@ -1201,6 +1308,11 @@
         toX: nx,
         toY: ny,
       });
+      if (state.board[ny][nx] === TILE.THUNDER && unit.id !== 'player' && !unit.isAlly && unit.hp > 0) {
+        events.push({ type: 'thunder_strike', targetId: unit.id, x: nx, y: ny, dmg: 2 });
+        applyDamage(state, unit, 2, { ...meta, cause: 'thunder', source: 'thunder_eye' }, events);
+        if (unit.hp <= 0) break;
+      }
     }
   }
 
@@ -1443,44 +1555,161 @@
     } else if (matched.type === 'dash') {
       const fromX = p.x;
       const fromY = p.y;
-      p.x = matched.x;
-      p.y = matched.y;
       p.cooldowns.dash = getDashMaxCooldown(state) + 1;
-      if (matched.piercedIds.length > 0) {
-        p.momentum = Math.min(3, (p.momentum || 0) + 1);
-        if (getActiveSynergies(state).hunt) {
+      const shadowBonus = hasRelic(state, 'shadow_step');
+
+      if (matched.subkind === 'swap') {
+        const target = getEnemyById(state, matched.targetId);
+        if (target && target.hp > 0) {
+          const tx = target.x;
+          const ty = target.y;
+          p.x = tx;
+          p.y = ty;
+          target.x = fromX;
+          target.y = fromY;
           p.momentum = Math.min(3, (p.momentum || 0) + 1);
-          p.shield = Math.min(3, (p.shield || 0) + 1);
-          events.push({ type: 'synergy_trigger', path: 'hunt', x: p.x, y: p.y });
+          if (getActiveSynergies(state).hunt) {
+            p.momentum = Math.min(3, (p.momentum || 0) + 1);
+            p.shield = Math.min(3, (p.shield || 0) + 1);
+            events.push({ type: 'synergy_trigger', path: 'hunt', x: p.x, y: p.y });
+          }
+          events.push({ type: 'hero_swap', fromX, fromY, toX: tx, toY: ty, targetId: target.id });
+          applyDamage(state, target, shadowBonus ? 2 : 1, { cause: 'swap', source: 'player' }, events);
+          if (target.hp > 0 && state.board[target.y][target.x] === TILE.THUNDER) {
+            events.push({ type: 'thunder_strike', targetId: target.id, x: target.x, y: target.y, dmg: 2 });
+            applyDamage(state, target, 2, { cause: 'thunder', source: 'thunder_eye' }, events);
+          }
+        }
+      } else if (matched.subkind === 'leap') {
+        p.x = matched.x;
+        p.y = matched.y;
+        events.push({ type: 'hero_leap', fromX, fromY, toX: p.x, toY: p.y });
+        let hitAny = false;
+        const pushDist = getPushDistance(state);
+        for (const d of DIRS) {
+          const occ = getUnitAt(state, p.x + d.dx, p.y + d.dy);
+          if (occ && occ.id !== 'player' && !occ.isAlly && occ.hp > 0) {
+            const dmg = !hitAny && shadowBonus ? 2 : 1;
+            hitAny = true;
+            applyDamage(state, occ, dmg, { cause: 'leap', source: 'player' }, events);
+            if (occ.hp > 0) pushUnit(state, occ, d.dx, d.dy, pushDist, { source: 'player' }, events);
+          }
+        }
+        if (hitAny) {
+          p.momentum = Math.min(3, (p.momentum || 0) + 1);
+          if (getActiveSynergies(state).hunt) {
+            p.momentum = Math.min(3, (p.momentum || 0) + 1);
+            p.shield = Math.min(3, (p.shield || 0) + 1);
+            events.push({ type: 'synergy_trigger', path: 'hunt', x: p.x, y: p.y });
+          }
+        }
+      } else {
+        p.x = matched.x;
+        p.y = matched.y;
+        if (matched.piercedIds.length > 0) {
+          p.momentum = Math.min(3, (p.momentum || 0) + 1);
+          if (getActiveSynergies(state).hunt) {
+            p.momentum = Math.min(3, (p.momentum || 0) + 1);
+            p.shield = Math.min(3, (p.shield || 0) + 1);
+            events.push({ type: 'synergy_trigger', path: 'hunt', x: p.x, y: p.y });
+          }
+        }
+        events.push({
+          type: 'player_dash',
+          fromX,
+          fromY,
+          toX: p.x,
+          toY: p.y,
+          dx: matched.dx,
+          dy: matched.dy,
+          piercedIds: matched.piercedIds,
+        });
+        matched.piercedIds.forEach((eid, idx) => {
+          const target = getEnemyById(state, eid);
+          if (target && target.hp > 0) {
+            const dmg = idx === 0 && shadowBonus ? 2 : 1;
+            applyDamage(state, target, dmg, { cause: 'dash', source: 'player' }, events);
+          }
+        });
+      }
+    } else if (matched.type === 'pulse') {
+      p.cooldowns.pulse = getPulseMaxCooldown(state) + 1;
+      p.momentum = Math.min(3, (p.momentum || 0) + 1);
+      const pushDist = getPushDistance(state);
+
+      if (matched.subkind === 'pull') {
+        const targets = getLivingEnemies(state)
+          .filter((e) => (e.x === p.x || e.y === p.y) && manhattan(p.x, p.y, e.x, e.y) >= 2 && hasClearLine(state.board, p.x, p.y, e.x, e.y))
+          .sort((a, b) => manhattan(p.x, p.y, a.x, a.y) - manhattan(p.x, p.y, b.x, b.y));
+        events.push({ type: 'hero_pull', x: p.x, y: p.y, targetIds: targets.map((t) => t.id) });
+        for (const t of targets) {
+          if (t.hp <= 0) continue;
+          const pullDx = Math.sign(p.x - t.x);
+          const pullDy = Math.sign(p.y - t.y);
+          pushUnit(state, t, pullDx, pullDy, pushDist + 1, { source: 'player' }, events);
+        }
+      } else if (matched.subkind === 'nova') {
+        const targets = getLivingEnemies(state).filter((e) => manhattan(p.x, p.y, e.x, e.y) <= 2);
+        events.push({ type: 'hero_nova', x: p.x, y: p.y, targetIds: targets.map((t) => t.id) });
+        for (const t of targets) {
+          if (t.hp <= 0) continue;
+          applyDamage(state, t, 1, { cause: 'nova', source: 'player' }, events);
+          if (t.hp > 0) {
+            const dx = Math.abs(t.x - p.x) >= Math.abs(t.y - p.y) ? Math.sign(t.x - p.x) : 0;
+            const dy = dx === 0 ? Math.sign(t.y - p.y) : 0;
+            pushUnit(state, t, dx, dy, pushDist, { source: 'player' }, events);
+          }
+        }
+      } else {
+        events.push({ type: 'player_pulse', x: p.x, y: p.y });
+        for (const d of DIRS) {
+          const occ = getUnitAt(state, p.x + d.dx, p.y + d.dy);
+          if (occ && occ.id !== 'player' && !occ.isAlly && occ.hp > 0) {
+            pushUnit(state, occ, d.dx, d.dy, pushDist, { source: 'player' }, events);
+          }
         }
       }
+    } else if (matched.type === 'ultimate') {
+      const hero = getHeroSpec(state);
+      p.momentum = 0;
+      const targets = getLivingEnemies(state);
       events.push({
-        type: 'player_dash',
-        fromX,
-        fromY,
-        toX: p.x,
-        toY: p.y,
-        dx: matched.dx,
-        dy: matched.dy,
-        piercedIds: matched.piercedIds,
+        type: 'hero_ultimate',
+        heroId: hero.id,
+        x: p.x,
+        y: p.y,
+        targetIds: targets.map((t) => t.id),
       });
-      const shadowBonus = hasRelic(state, 'shadow_step');
-      matched.piercedIds.forEach((eid, idx) => {
-        const target = getEnemyById(state, eid);
-        if (target && target.hp > 0) {
-          const dmg = idx === 0 && shadowBonus ? 2 : 1;
-          applyDamage(state, target, dmg, { cause: 'dash', source: 'player' }, events);
+
+      if (hero.id === 'frost_guqin') {
+        for (const e of targets) {
+          if (e.hp <= 0) continue;
+          applyDamage(state, e, 1, { cause: 'ultimate', source: 'player' }, events);
+          if (e.hp > 0 && e.intent && e.intent.type === 'attack') {
+            e.intent = { type: 'wait' };
+            events.push({ type: 'enemy_frozen', enemyId: e.id, x: e.x, y: e.y });
+          }
         }
-      });
-    } else if (matched.type === 'pulse') {
-      p.cooldowns.pulse = getPulseMaxCooldown() + 1;
-      p.momentum = Math.min(3, (p.momentum || 0) + 1);
-      events.push({ type: 'player_pulse', x: p.x, y: p.y });
-      const pushDist = getPushDistance(state);
-      for (const d of DIRS) {
-        const occ = getUnitAt(state, p.x + d.dx, p.y + d.dy);
-        if (occ && occ.id !== 'player' && !occ.isAlly && occ.hp > 0) {
-          pushUnit(state, occ, d.dx, d.dy, pushDist, { source: 'player' }, events);
+      } else if (hero.id === 'ember_artificer') {
+        const top3 = [...targets].sort((a, b) => b.hp - a.hp).slice(0, 3);
+        for (const e of top3) {
+          if (e.hp <= 0) continue;
+          applyDamage(state, e, 2, { cause: 'ultimate', source: 'player' }, events);
+          if (e.hp > 0) {
+            const dx = Math.abs(e.x - p.x) >= Math.abs(e.y - p.y) ? Math.sign(e.x - p.x) : 0;
+            const dy = dx === 0 ? Math.sign(e.y - p.y) : 0;
+            pushUnit(state, e, dx || 1, dy, 1, { source: 'player' }, events);
+          }
+        }
+      } else {
+        for (const e of targets) {
+          if (e.hp <= 0) continue;
+          applyDamage(state, e, 1, { cause: 'ultimate', source: 'player' }, events);
+          if (e.hp > 0) {
+            const dx = Math.abs(e.x - p.x) >= Math.abs(e.y - p.y) ? Math.sign(e.x - p.x) : 0;
+            const dy = dx === 0 ? Math.sign(e.y - p.y) : 0;
+            pushUnit(state, e, dx || 1, dy, 1, { source: 'player' }, events);
+          }
         }
       }
     }
@@ -1651,7 +1880,7 @@
     } else if (getLivingEnemies(state).length === 0) {
       state.stats.floorsCleared += 1;
       state.score += 100 * state.floor;
-      const floorGold = 18 + (state.player.hp === state.player.maxHp ? 10 : 0);
+      const floorGold = 18 + (state.player.hp === state.player.maxHp ? 10 : 0) + (state.isEliteFloor ? 30 : 0);
       state.gold = (state.gold || 0) + floorGold;
 
       if (hasRelic(state, 'crimson_edge') && state.player.hp < state.player.maxHp) {
@@ -1659,10 +1888,13 @@
         events.push({ type: 'heal', x: state.player.x, y: state.player.y, amount: 1 });
       }
 
+      const targetGoal = state.useBranchingMap ? (state.journeyTotal || JOURNEY_STEPS) : CAMPAIGN_FLOORS;
+      const curStep = state.useBranchingMap ? (state.journeyStep || state.floor) : state.floor;
+
       if (state.mode === 'puzzle' || state.mode === 'ai_custom') {
         state.phase = 'victory';
         events.push({ type: 'victory', floor: state.floor, score: state.score, mode: state.mode });
-      } else if (!state.endless && state.floor === CAMPAIGN_FLOORS) {
+      } else if (!state.endless && curStep >= targetGoal) {
         state.phase = 'victory';
         events.push({ type: 'victory', floor: state.floor, score: state.score, mode: state.mode });
       } else {
@@ -1749,6 +1981,190 @@
     };
   }
 
+  function buildBranchingChoices(state) {
+    const nextStep = (state.journeyStep || state.floor) + 1;
+    const rng = createRng(state.seed + nextStep * 4099 + (state.stats.kills || 0) * 19);
+    const act = Math.min(3, Math.ceil(nextStep / 3));
+    const isActBossStep = nextStep % 3 === 0;
+    const affixPool = ['ice_slide', 'thunder_eye', 'wind_boost'];
+    const pickAffix = (offset = 0) => affixPool[Math.floor((rng() * 3 + offset) % 3)];
+
+    if (isActBossStep) {
+      const bossNames = {
+        1: { title: '一幕首领 · 玄甲墨将', subtitle: '春樱终阵 · 首领镇守', affix: 'thunder_eye' },
+        2: { title: '二幕首领 · 烟雨炎魁', subtitle: '夏荷终阵 · 冰霜滑道', affix: 'ice_slide' },
+        3: { title: '三幕终局 · 墨王真身', subtitle: '秋枫王座 · 定鼎乾坤', affix: 'none' },
+      };
+      const b = bossNames[act] || bossNames[3];
+      return [
+        {
+          id: `route_${nextStep}_boss`,
+          kind: 'boss',
+          badge: `第 ${act} 幕首领`,
+          title: b.title,
+          subtitle: b.subtitle,
+          affix: b.affix,
+          reward: '丰厚墨玉 + 赐福金印',
+          salt: nextStep * 13,
+        },
+      ];
+    }
+
+    const routes = [
+      {
+        id: `route_${nextStep}_battle`,
+        kind: 'battle',
+        badge: '演武墨阵',
+        title: `第 ${nextStep} 阵 · 奇局对弈`,
+        subtitle: BOARD_AFFIXES[pickAffix(0)].desc,
+        affix: pickAffix(0),
+        reward: '赐福三选一 + 墨玉',
+        salt: nextStep * 31,
+      },
+      {
+        id: `route_${nextStep}_elite`,
+        kind: 'elite',
+        badge: '凶险精英',
+        title: '玄甲精英阵',
+        subtitle: '敌阵强化但战利丰厚，自带奇特棋盘法则',
+        affix: pickAffix(1),
+        reward: '+30 额外墨玉 + 赐福',
+        salt: nextStep * 53,
+      },
+    ];
+
+    if (nextStep % 2 === 0) {
+      routes.push({
+        id: `route_${nextStep}_event`,
+        kind: 'event',
+        badge: '仙舟奇遇',
+        title: '未知奇遇亭',
+        subtitle: '触发古棋残摊、灵泉听琴或青瓷弈祠随机事件',
+        affix: 'none',
+        reward: '奇遇机缘',
+        salt: nextStep * 71,
+      });
+    } else {
+      routes.push({
+        id: `route_${nextStep}_market`,
+        kind: 'market',
+        badge: '墨玉市集',
+        title: '流云墨玉坊',
+        subtitle: '避战整备：以墨玉回血、刷新赐福或招募自动弈子',
+        affix: 'none',
+        reward: '自由整备',
+        salt: nextStep * 89,
+      });
+    }
+    return routes;
+  }
+
+  function enterNextJourneyMap(state) {
+    const next = cloneState(state);
+    next.phase = 'map_choice';
+    next.pendingRelics = [];
+    next.activeEvent = null;
+    next.pendingRoutes = buildBranchingChoices(next);
+    return next;
+  }
+
+  function selectRouteNode(state, routeId) {
+    if (state.phase !== 'map_choice') return state;
+    const node = (state.pendingRoutes || []).find((r) => r.id === routeId) || (state.pendingRoutes || [])[0];
+    if (!node) return state;
+
+    const next = cloneState(state);
+    next.journeyStep = (next.journeyStep || next.floor) + 1;
+    next.pendingRoutes = [];
+
+    if (node.kind === 'event') {
+      const rng = createRng(next.seed + next.journeyStep * 131);
+      const ev = ROGUELIKE_EVENTS[Math.floor(rng() * ROGUELIKE_EVENTS.length)];
+      next.phase = 'event_choice';
+      next.activeEvent = ev;
+      return next;
+    }
+
+    if (node.kind === 'market') {
+      next.phase = 'market_choice';
+      next.pendingRelics = pickRelicChoices(next, next.journeyStep * 29);
+      next.rerollCost = 16;
+      return next;
+    }
+
+    return generateFloorState(next, next.floor + 1, next.seed, node);
+  }
+
+  function resolveEventChoice(state, choiceId) {
+    if (state.phase !== 'event_choice' || !state.activeEvent) return state;
+    const next = cloneState(state);
+    const giveRandomRelic = () => {
+      const owned = new Set(next.relics);
+      const avail = RELICS.filter((r) => !owned.has(r.id));
+      if (avail.length > 0) {
+        const rng = createRng(next.seed + next.journeyStep * 337);
+        const pick = avail[Math.floor(rng() * avail.length)];
+        next.relics.push(pick.id);
+        if (pick.id === 'crimson_edge') {
+          next.player.maxHp += 1;
+          next.player.hp = Math.min(next.player.maxHp, next.player.hp + 1);
+        }
+      }
+    };
+
+    if (choiceId === 'blood_relic') {
+      next.player.hp = Math.max(1, next.player.hp - 1);
+      giveRandomRelic();
+    } else if (choiceId === 'take_gold') {
+      next.gold = (next.gold || 0) + 28;
+    } else if (choiceId === 'take_gold_small') {
+      next.gold = (next.gold || 0) + 22;
+    } else if (choiceId === 'heal_two') {
+      next.player.hp = Math.min(next.player.maxHp, next.player.hp + 2);
+      next.undoLeft = 2;
+    } else if (choiceId === 'charge_ult') {
+      next.nextFloorStartFullUlt = true;
+      next.nextFloorBonusShield = 1;
+    } else if (choiceId === 'recruit_blade') {
+      if ((next.allyRoster || []).length < 2) next.allyRoster = [...(next.allyRoster || []), 'ally_blade'];
+      else next.gold = (next.gold || 0) + 22;
+    } else if (choiceId === 'recruit_archer') {
+      if ((next.allyRoster || []).length < 2) next.allyRoster = [...(next.allyRoster || []), 'ally_archer'];
+      else next.gold = (next.gold || 0) + 22;
+    } else if (choiceId === 'max_hp_up') {
+      next.player.maxHp += 1;
+      next.player.hp = Math.min(next.player.maxHp, next.player.hp + 1);
+    } else if (choiceId === 'gold_relic') {
+      if ((next.gold || 0) >= 25) {
+        next.gold -= 25;
+        giveRandomRelic();
+      }
+    }
+
+    next.activeEvent = null;
+    return enterNextJourneyMap(next);
+  }
+
+  function buyMarketRelic(state, relicId) {
+    if (state.phase !== 'market_choice' || !state.pendingRelics.includes(relicId)) return null;
+    const cost = 26;
+    if ((state.gold || 0) < cost) return null;
+    const next = cloneState(state);
+    next.gold -= cost;
+    next.relics.push(relicId);
+    if (relicId === 'crimson_edge') {
+      next.player.maxHp += 1;
+      next.player.hp = Math.min(next.player.maxHp, next.player.hp + 1);
+    }
+    next.pendingRelics = next.pendingRelics.filter((id) => id !== relicId);
+    return next;
+  }
+
+  function finishMarket(state) {
+    if (state.phase !== 'market_choice') return state;
+    return enterNextJourneyMap(state);
+  }
+
   function chooseRelic(state, relicId) {
     if (state.phase !== 'relic_choice' || !state.pendingRelics.includes(relicId)) {
       return state;
@@ -1759,11 +2175,14 @@
       next.player.maxHp += 1;
       next.player.hp = Math.min(next.player.maxHp, next.player.hp + 1);
     }
+    if (next.useBranchingMap && !next.endless) {
+      return enterNextJourneyMap(next);
+    }
     return generateFloorState(next, next.floor + 1, next.seed);
   }
 
   function rerollRelics(state) {
-    if (state.phase !== 'relic_choice') return null;
+    if (state.phase !== 'relic_choice' && state.phase !== 'market_choice') return null;
     const cost = state.rerollCost || 18;
     if ((state.gold || 0) < cost) return null;
     const owned = new Set(state.relics);
@@ -1783,7 +2202,7 @@
   }
 
   function healInShop(state) {
-    if (state.phase !== 'relic_choice') return null;
+    if (state.phase !== 'relic_choice' && state.phase !== 'market_choice') return null;
     const cost = 20;
     if ((state.gold || 0) < cost || state.player.hp >= state.player.maxHp) return null;
     const next = cloneState(state);
@@ -1793,7 +2212,7 @@
   }
 
   function buyAlly(state, allyType) {
-    if (state.phase !== 'relic_choice') return null;
+    if (state.phase !== 'relic_choice' && state.phase !== 'market_choice') return null;
     const spec = ALLY_TYPES[allyType];
     if (!spec) return null;
     const roster = state.allyRoster || [];
@@ -1865,8 +2284,9 @@
         else if (act.type === 'strike') {
           const t = state.enemies.find((e) => e.id === act.targetId);
           label = `挥斩 ${coord}「${t ? t.name : '敌'}」`;
-        } else if (act.type === 'dash') label = `疾闪穿刺至 ${coord}`;
-        else if (act.type === 'pulse') label = `原地发动「震掌」`;
+        } else if (act.type === 'dash') label = act.subkind === 'swap' ? `移星换斗至 ${coord}` : act.subkind === 'leap' ? `烈焰跃斩至 ${coord}` : `疾闪穿刺至 ${coord}`;
+        else if (act.type === 'pulse') label = act.subkind === 'pull' ? '发动「寒音引」' : act.subkind === 'nova' ? '发动「聚火引爆」' : `原地发动「震掌」`;
+        else if (act.type === 'ultimate') label = `释放满屏大招「${getHeroSpec(state).ult.name}」`;
         else label = `原地「静守」蓄盾`;
 
         const traits = [];
@@ -1901,6 +2321,7 @@
     inBounds,
     manhattan,
     cloneState,
+    getHeroSpec,
     hasRelic,
     getActiveSynergies,
     getSlamDamage,
@@ -1920,6 +2341,12 @@
     getValidPlayerActions,
     executeTurn,
     simulatePlayerAction,
+    buildBranchingChoices,
+    enterNextJourneyMap,
+    selectRouteNode,
+    resolveEventChoice,
+    buyMarketRelic,
+    finishMarket,
     chooseRelic,
     rerollRelics,
     healInShop,

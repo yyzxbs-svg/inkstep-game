@@ -20,16 +20,16 @@
       <!-- Compact Portrait Top Header -->
       <header class="lobby-topbar">
         <div class="lobby-brand-row">
-          <div class="lobby-profile">
+          <div class="lobby-profile" id="lobbyHeroProfile" title="点击切换出战角色">
             <div class="profile-avatar">
-              <img src="assets/sprites/hero.png" alt="墨剑客" />
+              <img id="lobbyHeroAvatar" src="assets/sprites/hero.png" alt="墨剑客" />
             </div>
             <div class="profile-meta">
               <div class="profile-title-row">
                 <h1 class="lobby-title">寸步 · 墨阵</h1>
-                <span class="lobby-ver-tag">仙舟演武</span>
+                <span class="lobby-ver-tag" id="lobbyHeroTag">墨剑客</span>
               </div>
-              <p class="lobby-en">INKSTEP · PORTRAIT TACTICS</p>
+              <p class="lobby-en">INKSTEP 2.0 · CHESS &amp; ULTIMATES</p>
             </div>
           </div>
 
@@ -75,8 +75,8 @@
             <span class="ribbon-rivet right" aria-hidden="true"></span>
             <div class="ribbon-index">01</div>
             <div class="ribbon-text">
-              <h2 class="ribbon-name">模拟演武</h2>
-              <p class="ribbon-sub">七重浮岛迎战墨王 · 命途羁绊与墨玉商店</p>
+              <h2 class="ribbon-name">星盘演武</h2>
+              <p class="ribbon-sub">三幕九阵分岔棋路 · 精英奇遇市集与特殊词缀</p>
             </div>
             <div class="ribbon-thumb" style="background-image:url('assets/ui/card_destruction.jpg')"></div>
           </button>
@@ -122,18 +122,20 @@
       <!-- Portrait Bottom Dock & Champagne-Gold Start CTA -->
       <footer class="lobby-bottom-bar">
         <div class="lobby-dock">
+          <button type="button" class="dock-btn dock-hero" id="btnLobbyHero" title="切换出战角色（不同技能与满屏大招）">
+            <span class="dock-hex">弈</span>
+            <span class="dock-label">换主角</span>
+          </button>
+          <button type="button" class="dock-btn dock-skin" id="btnLobbySkin" title="切换棋盘皮肤（传世青玉 / 春夏秋冬四季）">
+            <span class="dock-hex">季</span>
+            <span class="dock-label">棋盘皮肤</span>
+          </button>
           <button type="button" class="dock-btn dock-ai" id="btnOpenAiForge" title="输入创意，由 DeepSeek 构筑专属 6×6 险局">
             <span class="dock-hex">✦</span>
             <span class="dock-label">AI 造局</span>
           </button>
-          <button type="button" class="dock-btn" id="btnLobbyAiDock" title="管理 DeepSeek API Key">
-            <span class="dock-hex">⚙</span>
-            <span class="dock-label">AI 配置</span>
-          </button>
-          <button type="button" class="dock-btn" id="btnLobbyPuzzleQuick" title="直接打开 5 关残局列表">
-            <span class="dock-hex">弈</span>
-            <span class="dock-label">残局谱</span>
-          </button>
+          <button type="button" class="dock-btn hidden" id="btnLobbyAiDock" title="管理 DeepSeek API Key"></button>
+          <button type="button" class="dock-btn hidden" id="btnLobbyPuzzleQuick" title="残局谱"></button>
         </div>
 
         <div class="lobby-cta-group">
@@ -155,8 +157,9 @@
         <div class="hud-top-row">
           <div class="hud-stage-pill">
             <div class="crest-heading-line">
-              <span class="crest-floor" id="floorTag">1/7</span>
+              <span class="crest-floor" id="floorTag">1/9</span>
               <span class="crest-title" id="floorTitle">初入墨阵</span>
+              <span class="crest-affix hidden" id="affixBadge">玄冰滑道</span>
             </div>
             <div class="crest-meta-line">
               <span class="crest-mode" id="modeBadge">演武</span>
@@ -172,6 +175,7 @@
 
           <nav class="hud-utility-bar" aria-label="系统功能">
             <button type="button" class="hsr-orb-btn orb-advisor" id="btnAdvisor" title="询问 DeepSeek 墨灵军师 [A]">✦</button>
+            <button type="button" class="hsr-orb-btn orb-skin" id="btnSkin" title="切换棋盘四季皮肤">季</button>
             <button type="button" class="hsr-orb-btn orb-speed" id="btnSpeed" title="切换战斗节奏（1× 从容 / 1.5× 疾行）">1×</button>
             <button type="button" class="hsr-orb-btn" id="btnCodex" title="卷宗、羁绊与 DeepSeek 设置 [H]">卷</button>
             <button type="button" class="hsr-orb-btn music-btn" id="btnMusic" title="背景配乐：墨阵古刹 [M]">乐</button>
@@ -266,23 +270,23 @@
         </div>
 
         <div class="dock-main-row">
-          <!-- Left: Compact Hero Medallion + Slanted HP Bar + 3 Sword-Intent Diamonds -->
+          <!-- Left: Compact Hero Medallion (Click when Full Energy to Unleash Full-Screen Ultimate!) -->
           <div class="hud-hero-corner">
-            <div class="hero-orb-wrap" id="heroOrbWrap" title="墨剑客 · 剑意满 3 层下次挥斩触发满屏破势斩">
+            <button type="button" class="hero-orb-wrap hero-ult-btn" id="heroOrbWrap" title="能量满 3 层时点击释放满屏大招 [R]！">
               <svg class="intent-ring-svg" viewBox="0 0 76 76" aria-hidden="true">
                 <circle class="intent-ring-outer" cx="38" cy="38" r="35" />
                 <circle class="intent-ring-bg" cx="38" cy="38" r="30" />
                 <circle class="intent-ring-fill" id="intentRingFill" cx="38" cy="38" r="30" />
               </svg>
               <div class="hero-avatar-clip">
-                <img src="assets/sprites/hero.png" alt="墨剑客" />
+                <img id="hudHeroAvatar" src="assets/sprites/hero.png" alt="墨剑客" />
               </div>
-              <span class="hero-intent-badge hidden" id="intentReadyTag">破</span>
-            </div>
+              <span class="hero-intent-badge hidden" id="intentReadyTag">大招</span>
+            </button>
 
             <div class="hero-unit-bars">
               <div class="hero-name-row">
-                <span class="hero-unit-name">墨剑客</span>
+                <span class="hero-unit-name" id="hudHeroName">墨剑客</span>
                 <span class="shield-chip hidden" id="shieldBadge">盾1</span>
               </div>
               <div class="hp-bar-track" aria-live="polite">
@@ -308,17 +312,17 @@
               <span class="orb-badge-bottom" id="guardInfo">盾+1</span>
             </button>
 
-            <button type="button" class="skill-orb orb-dash" id="btnDash" data-tip="疾闪 [Q]：直线穿行 2–4 格">
+            <button type="button" class="skill-orb orb-dash" id="btnDash" data-tip="疾闪 [Q]">
               <span class="orb-hotkey">Q</span>
-              <img class="skill-orb-icon" src="assets/ui/icon_dash.png" alt="疾闪" />
-              <span class="orb-badge-bottom">疾闪</span>
+              <img class="skill-orb-icon" src="assets/ui/icon_dash.png" alt="一技能" />
+              <span class="orb-badge-bottom" id="dashLabel">疾闪</span>
               <span class="orb-cd-mask hidden" id="dashCd"></span>
             </button>
 
-            <button type="button" class="skill-orb orb-pulse" id="btnPulse" data-tip="震掌 [E]：震退四周敌人">
+            <button type="button" class="skill-orb orb-pulse" id="btnPulse" data-tip="震掌 [E]">
               <span class="orb-hotkey">E</span>
-              <img class="skill-orb-icon" src="assets/ui/icon_pulse.png" alt="震掌" />
-              <span class="orb-badge-bottom">震掌</span>
+              <img class="skill-orb-icon" src="assets/ui/icon_pulse.png" alt="二技能" />
+              <span class="orb-badge-bottom" id="pulseLabel">震掌</span>
               <span class="orb-cd-mask hidden" id="pulseCd"></span>
             </button>
           </div>

@@ -1661,3 +1661,245 @@ html, body {
 .forge-presets { display: flex; gap: 6px; flex-wrap: wrap; }
 .forge-chip { padding: 4px 9px; background: rgba(255, 255, 255, 0.07); border: 1px solid rgba(232, 202, 134, 0.36); color: var(--ivory); font-size: 11px; cursor: pointer; }
 .forge-chip:hover { border-color: var(--gold-bright); color: var(--gold-bright); }
+
+
+/* ==================== INKSTEP 2.0: HERO ROSTER, SEASON SKINS, ROUTE MAP & ACTIVE ULTIMATE ==================== */
+.lobby-profile { cursor: pointer; }
+.lobby-profile:hover .profile-avatar { box-shadow: 0 0 0 3px rgba(248, 220, 136, 0.55), 0 4px 16px rgba(0, 0, 0, 0.5); }
+
+.dock-hero .dock-hex { color: #FFF1B8; border-color: rgba(248, 214, 128, 0.85); }
+.dock-skin .dock-hex { color: #FFB7C8; border-color: rgba(255, 183, 200, 0.78); }
+
+.crest-affix {
+  padding: 1px 6px;
+  font-size: 9px;
+  font-weight: 800;
+  color: #141B20;
+  background: linear-gradient(135deg, #8CEFFF, #56C9E8);
+  clip-path: polygon(3px 0, 100% 0, calc(100% - 3px) 100%, 0 100%);
+  white-space: nowrap;
+}
+.crest-affix.affix-thunder_eye { background: linear-gradient(135deg, #FFF099, #E5B240); }
+.crest-affix.affix-wind_boost { background: linear-gradient(135deg, #94FFE0, #42B894); }
+.crest-affix.affix-elite_frenzy { background: linear-gradient(135deg, #FF9988, #D94636); color: #FFF8F5; }
+
+.hsr-orb-btn.orb-skin {
+  color: #FFC6D4;
+  border-color: rgba(255, 190, 208, 0.72);
+}
+
+.hero-ult-btn {
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  transition: transform 0.16s ease;
+}
+.hero-ult-btn.empowered {
+  animation: heroUltReady 1.2s ease-in-out infinite alternate;
+}
+.hero-ult-btn.empowered:hover {
+  transform: scale(1.09);
+}
+@keyframes heroUltReady {
+  from { filter: drop-shadow(0 0 6px rgba(250, 214, 114, 0.65)); }
+  to { filter: drop-shadow(0 0 18px rgba(255, 232, 138, 1)); }
+}
+
+.hero-intent-badge {
+  width: auto;
+  min-width: 28px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  clip-path: none;
+  border: 1px solid #FFF8DC;
+  font-size: 9px;
+}
+
+/* Multi-Hero Switcher Showcase Cards */
+.hero-roster-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  text-align: left;
+}
+.hero-pick-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  background: linear-gradient(110deg, rgba(22, 44, 50, 0.92), rgba(13, 25, 30, 0.96));
+  border: 1.5px solid rgba(232, 202, 134, 0.36);
+  clip-path: var(--chamfer-card);
+  color: var(--ivory);
+  cursor: pointer;
+  transition: transform 0.15s, border-color 0.15s, box-shadow 0.15s;
+}
+.hero-pick-card:hover { transform: translateY(-2px); border-color: var(--gold-bright); }
+.hero-pick-card.active {
+  border: 2px solid #FFF4CE;
+  box-shadow: 0 0 22px rgba(246, 223, 165, 0.34);
+}
+.hero-pick-portrait {
+  width: 68px;
+  height: 86px;
+  border-radius: 6px;
+  background: radial-gradient(circle at 50% 35%, rgba(46, 80, 88, 0.8), rgba(12, 22, 26, 0.95));
+  border: 1.5px solid var(--hero-accent, var(--gold-mid));
+  overflow: hidden;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+}
+.hero-pick-portrait img {
+  width: 112%;
+  height: 112%;
+  object-fit: contain;
+}
+.hero-pick-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.hero-pick-head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.hero-pick-name { font-family: var(--font-serif); font-size: 16px; font-weight: 800; color: #FFFBF0; }
+.hero-pick-role {
+  padding: 1px 6px;
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #161C20;
+  background: var(--hero-accent, var(--gold-bright));
+  clip-path: polygon(3px 0, 100% 0, calc(100% - 3px) 100%, 0 100%);
+}
+.hero-pick-skills { font-size: 10.5px; line-height: 1.45; color: var(--muted); }
+.hero-pick-skills b { color: var(--hero-accent, var(--gold-bright)); }
+.hero-pick-ult { font-size: 10.5px; color: #FFF2C2; margin-top: 2px; }
+
+/* 5 Season Board Skin Picker Grid */
+.skin-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+}
+.skin-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 6px;
+  background: rgba(16, 30, 36, 0.94);
+  border: 1.5px solid rgba(232, 202, 134, 0.36);
+  color: var(--ivory);
+  cursor: pointer;
+  padding: 0;
+  text-align: left;
+  transition: transform 0.14s, border-color 0.14s;
+}
+.skin-card:hover { transform: translateY(-2px); border-color: var(--gold-bright); }
+.skin-card.active { border: 2px solid #FFF4CE; box-shadow: 0 0 18px rgba(246, 223, 165, 0.36); }
+.skin-preview {
+  height: 76px;
+  background-size: cover;
+  background-position: center;
+  position: relative;
+}
+.skin-preview::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, transparent 45%, rgba(12, 22, 28, 0.92) 100%);
+}
+.skin-info { padding: 7px 9px 9px; }
+.skin-name { font-family: var(--font-serif); font-size: 13.5px; font-weight: 800; color: #FFFBF0; }
+.skin-tag { font-size: 10px; color: var(--muted); margin-top: 2px; }
+
+/* 3-Act Branching Roguelike Route Map Nodes ("天机棋路图") */
+.route-progress {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.route-pip {
+  width: 18px;
+  height: 6px;
+  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(232, 202, 134, 0.35);
+  transform: skewX(-20deg);
+}
+.route-pip.done { background: #5DF2C6; border-color: #FFF; }
+.route-pip.now { background: #FFE699; border-color: #FFF; box-shadow: 0 0 8px rgba(255, 224, 128, 0.9); }
+.route-pip.boss { border-color: #FF6B57; }
+
+.route-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  text-align: left;
+}
+.route-card {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 11px 12px;
+  background: linear-gradient(100deg, rgba(22, 44, 50, 0.94), rgba(14, 28, 34, 0.96));
+  border: 1.5px solid rgba(232, 202, 134, 0.45);
+  clip-path: var(--chamfer-card);
+  color: var(--ivory);
+  cursor: pointer;
+  transition: transform 0.15s, border-color 0.15s;
+}
+.route-card:hover { transform: translateY(-2px); border-color: var(--gold-bright); }
+.route-card.kind-elite { border-color: rgba(240, 115, 96, 0.72); background: linear-gradient(100deg, rgba(58, 24, 24, 0.92), rgba(22, 16, 20, 0.96)); }
+.route-card.kind-boss { border-color: #FFE499; background: linear-gradient(100deg, rgba(74, 24, 22, 0.94), rgba(34, 20, 16, 0.96)); }
+.route-card.kind-event { border-color: rgba(130, 242, 255, 0.72); background: linear-gradient(100deg, rgba(18, 48, 56, 0.92), rgba(12, 26, 34, 0.96)); }
+.route-card.kind-market { border-color: rgba(235, 198, 112, 0.72); }
+
+.route-icon {
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  font-size: 19px;
+  border-radius: 50%;
+  background: rgba(10, 20, 24, 0.75);
+  border: 1.5px solid var(--gold-mid);
+  flex-shrink: 0;
+}
+.route-meta { flex: 1; min-width: 0; }
+.route-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.route-badge { font-size: 9.5px; font-weight: 800; padding: 1px 6px; background: rgba(246, 223, 165, 0.22); color: var(--gold-bright); }
+.route-title { font-family: var(--font-serif); font-size: 15.5px; font-weight: 800; color: #FFFDF7; }
+.route-desc { font-size: 11px; color: var(--muted); margin-top: 3px; line-height: 1.4; }
+.route-reward { font-size: 10px; color: #8DFFE1; margin-top: 3px; font-weight: 700; }
+
+/* Event Choice Buttons */
+.event-story {
+  padding: 11px 12px;
+  margin-bottom: 11px;
+  background: rgba(12, 24, 30, 0.76);
+  border-left: 3px solid var(--gold-bright);
+  text-align: left;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--ivory);
+}
+.event-choice-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.event-choice-btn {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+  text-align: left;
+  background: rgba(22, 44, 50, 0.92);
+  border: 1.5px solid var(--gold-line);
+  clip-path: var(--chamfer-sm);
+  color: var(--ivory);
+  cursor: pointer;
+}
+.event-choice-btn:hover { border-color: var(--gold-bright); background: rgba(32, 62, 70, 0.96); }
+.event-choice-btn strong { font-family: var(--font-serif); font-size: 14px; color: var(--gold-bright); }
+.event-choice-btn span { font-size: 11px; color: var(--muted); }

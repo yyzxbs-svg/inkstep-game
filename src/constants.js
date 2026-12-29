@@ -1,4 +1,4 @@
-// 《寸步 · 墨阵》(INKSTEP) — Core constants, Star Rail Path Synergies, Auto-Chess Allies, Puzzles & Modes
+// 《寸步 · 墨阵 2.0》(INKSTEP) — Multi-Hero Roster, 5 Season Board Skins, Roguelike Route Map, Board Affixes & Core Constants
 (function (root, factory) {
   const api = factory();
   if (typeof module !== 'undefined' && module.exports) {
@@ -10,18 +10,20 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   const BOARD_SIZE = 6;
   const CAMPAIGN_FLOORS = 7;
+  const JOURNEY_STEPS = 9; // 3 Acts x 3 nodes in the Branching Roguelike Journey
 
   const TILE = Object.freeze({
     FLOOR: 0,
     PILLAR: 1,
     ABYSS: 2,
+    THUNDER: 3, // Special board affix tile: triggers lightning strike (+2 DMG) when any enemy lands/is pushed onto it
   });
 
   const DIRS = Object.freeze([
-    { dx: 0, dy: -1, key: 'N', label: '北' },
-    { dx: 1, dy: 0, key: 'E', label: '东' },
-    { dx: 0, dy: 1, key: 'S', label: '南' },
-    { dx: -1, dy: 0, key: 'W', label: '西' },
+    { dx: 0, dy: -1, key: 'N', label: '上' },
+    { dx: 1, dy: 0, key: 'E', label: '右' },
+    { dx: 0, dy: 1, key: 'S', label: '下' },
+    { dx: -1, dy: 0, key: 'W', label: '左' },
   ]);
 
   const DIAG_DIRS = Object.freeze([
@@ -31,34 +33,366 @@
     { dx: -1, dy: -1 },
   ]);
 
+  // ==================== DATA-DRIVEN MULTI-HERO ROSTER (Easy to expand with future heroes!) ====================
+  const HEROES = Object.freeze({
+    ink_blade: {
+      id: 'ink_blade',
+      name: '墨剑客 · 临渊',
+      shortName: '墨剑客',
+      title: '破势剑弈',
+      glyph: '剑',
+      sprite: 'hero',
+      spriteFile: 'assets/sprites/hero.png',
+      ultArt: 'assets/ui/ult_ink.jpg',
+      maxHp: 5,
+      accent: '#F8DC88',
+      secondary: '#E64E3D',
+      passiveName: '寸步剑意',
+      passiveDesc: '进攻或斩杀蓄积剑意；满 3 层时挥斩升级为「破势斩」，或点头像释放满屏大招。',
+      skill1: {
+        id: 'dash',
+        name: '疾闪',
+        short: '疾闪',
+        hotkey: 'Q',
+        icon: 'assets/ui/icon_dash.png',
+        baseCooldown: 3,
+        desc: '直线穿行 2–4 格（可飞越深渊），斩伤沿途全部敌兵。',
+      },
+      skill2: {
+        id: 'pulse',
+        name: '震掌',
+        short: '震掌',
+        hotkey: 'E',
+        icon: 'assets/ui/icon_pulse.png',
+        baseCooldown: 3,
+        desc: '震退四周全部相邻敌兵，触发撞柱、相撞或坠渊必杀。',
+      },
+      ult: {
+        id: 'ult_ink',
+        name: '破势 · 断墨',
+        en: 'SWORD INTENT · UNLEASHED',
+        desc: '满 3 层剑意释放：全屏鎏金墨刃剑阵，对全图敌兵造成 1 伤并向外震退 1 格！',
+      },
+    },
+    frost_guqin: {
+      id: 'frost_guqin',
+      name: '青霜琴师 · 听雪',
+      shortName: '听雪琴师',
+      title: '移星音律',
+      glyph: '琴',
+      sprite: 'hero_frost',
+      spriteFile: 'assets/sprites/hero_frost.png',
+      ultArt: 'assets/ui/ult_frost.jpg',
+      maxHp: 5,
+      accent: '#82F2FF',
+      secondary: '#4B8BFF',
+      passiveName: '寒弦借势',
+      passiveDesc: '擅长「换位」与「拉拽」控场；满 3 层音律可展开霜天领域冻结敌阵攻击。',
+      skill1: {
+        id: 'dash',
+        kind: 'swap',
+        name: '移星换斗',
+        short: '换位',
+        hotkey: 'Q',
+        icon: 'assets/ui/icon_dash.png',
+        baseCooldown: 2,
+        desc: '与 2–5 格内任意敌兵瞬间互换位置并造成 1 点寒伤（极易制造借矢诱杀！）。',
+      },
+      skill2: {
+        id: 'pulse',
+        kind: 'pull',
+        name: '寒音引',
+        short: '寒引',
+        hotkey: 'E',
+        icon: 'assets/ui/icon_pulse.png',
+        baseCooldown: 2,
+        desc: '拨动霜弦，将同行/同列所有敌兵朝自身强行拉拽 2 格（可拉入深渊或互撞！）。',
+      },
+      ult: {
+        id: 'ult_frost',
+        name: '霜天 · 绝弦',
+        en: 'WINTER NOCTURNE · FROZEN DOMAIN',
+        desc: '满 3 层音律释放：全屏霜天领域展开，全图敌兵受 1 点寒伤且打断本回合全部锁攻！',
+      },
+    },
+    ember_artificer: {
+      id: 'ember_artificer',
+      name: '赤焰机巧师 · 离火',
+      shortName: '离火机师',
+      title: '劫火跃阵',
+      glyph: '焰',
+      sprite: 'hero_ember',
+      spriteFile: 'assets/sprites/hero_ember.png',
+      ultArt: 'assets/ui/ult_ember.jpg',
+      maxHp: 5,
+      accent: '#FFC46B',
+      secondary: '#EE523F',
+      passiveName: '炉火连爆',
+      passiveDesc: '跃阵震退与范围灼烧并重；满 3 层炉火可降下焚城劫火莲花轰杀强敌。',
+      skill1: {
+        id: 'dash',
+        kind: 'leap',
+        name: '烈焰跃斩',
+        short: '跃斩',
+        hotkey: 'Q',
+        icon: 'assets/ui/icon_dash.png',
+        baseCooldown: 3,
+        desc: '纵跃落至 2–3 格内任意空地（可越过石柱与深渊），落地灼伤并震退四周邻敌 1 格！',
+      },
+      skill2: {
+        id: 'pulse',
+        kind: 'nova',
+        name: '聚火引爆',
+        short: '火爆',
+        hotkey: 'E',
+        icon: 'assets/ui/icon_pulse.png',
+        baseCooldown: 3,
+        desc: '引爆 2 格菱形范围内赤焰阵纹，对范围内全部敌兵造成 1 伤并向外推退 1 格！',
+      },
+      ult: {
+        id: 'ult_ember',
+        name: '焚城 · 劫火',
+        en: 'CRIMSON LOTUS · INFERNO SEAL',
+        desc: '满 3 层炉火释放：天降赤金火莲轰击血量最高的 3 名敌兵，各造成 2 点重伤并震退 1 格！',
+      },
+    },
+  });
+
+  const HERO_ORDER = Object.freeze(['ink_blade', 'frost_guqin', 'ember_artificer']);
+
+  // ==================== 5 EXQUISITE BOARD SKINS (Classic Carved Jade + 4 Seasons!) ====================
+  const BOARD_SKINS = Object.freeze({
+    classic: {
+      id: 'classic',
+      name: '传世 · 青瓷古玉',
+      short: '经典青玉',
+      seasonTag: '传世经典',
+      backdrop: 'assets/skins/skin_classic.jpg',
+      skyTop: '#162A30',
+      skyMid: '#1F3B42',
+      skyBot: '#112126',
+      boardFrameTop: '#334C50',
+      boardFrameRim: '#E5C680',
+      boardSkirtLit: '#253A3F',
+      boardSkirtDark: '#132024',
+      tileA: ['#EAE4D4', '#DDD5C2'],
+      tileB: ['#DCE5DF', '#CBD7D0'],
+      tileGrid: 'rgba(176, 148, 92, 0.42)',
+      abyssDeep: '#0D2529',
+      abyssMid: '#1D4D54',
+      abyssGlow: 'rgba(124, 240, 214, 0.36)',
+      particleMode: 'motes',
+      particleColors: ['#F8DC88', '#8DFFE1', '#FFF6D6'],
+      accent: '#E5C680',
+    },
+    spring: {
+      id: 'spring',
+      name: '春 · 落樱茶庭',
+      short: '春樱',
+      seasonTag: '春之节气',
+      backdrop: 'assets/skins/skin_spring.jpg',
+      skyTop: '#3C2D36',
+      skyMid: '#5A434C',
+      skyBot: '#292229',
+      boardFrameTop: '#564749',
+      boardFrameRim: '#F7C6CF',
+      boardSkirtLit: '#44373A',
+      boardSkirtDark: '#261E21',
+      tileA: ['#F5ECE8', '#EADBD6'],
+      tileB: ['#E9E6DD', '#DAD5C9'],
+      tileGrid: 'rgba(208, 134, 152, 0.36)',
+      abyssDeep: '#183238',
+      abyssMid: '#2D6068',
+      abyssGlow: 'rgba(255, 206, 220, 0.44)',
+      particleMode: 'sakura',
+      particleColors: ['#FFB7C8', '#FFD9E2', '#FFF2F6'],
+      accent: '#FFB7C8',
+    },
+    summer: {
+      id: 'summer',
+      name: '夏 · 碧荷烟雨',
+      short: '夏荷',
+      seasonTag: '夏之节气',
+      backdrop: 'assets/skins/skin_summer.jpg',
+      skyTop: '#132D2E',
+      skyMid: '#1C4646',
+      skyBot: '#0E2122',
+      boardFrameTop: '#244A44',
+      boardFrameRim: '#8CEBD2',
+      boardSkirtLit: '#1A3935',
+      boardSkirtDark: '#0F2220',
+      tileA: ['#E4ECE5', '#D2E0D5'],
+      tileB: ['#D4E4DC', '#C0D6CC'],
+      tileGrid: 'rgba(84, 174, 150, 0.38)',
+      abyssDeep: '#0B2428',
+      abyssMid: '#185058',
+      abyssGlow: 'rgba(130, 248, 220, 0.4)',
+      particleMode: 'rain',
+      particleColors: ['rgba(205, 246, 240, 0.55)', '#7CFFE0', '#FFB8CD'],
+      accent: '#7CFFE0',
+    },
+    autumn: {
+      id: 'autumn',
+      name: '秋 · 丹枫古刹',
+      short: '秋枫',
+      seasonTag: '秋之节气',
+      backdrop: 'assets/skins/skin_autumn.jpg',
+      skyTop: '#36231F',
+      skyMid: '#523228',
+      skyBot: '#211614',
+      boardFrameTop: '#4F3B31',
+      boardFrameRim: '#F2BC6B',
+      boardSkirtLit: '#3D2D25',
+      boardSkirtDark: '#221814',
+      tileA: ['#EFE3CF', '#E1CFAF'],
+      tileB: ['#E4D3BA', '#D4BE9E'],
+      tileGrid: 'rgba(186, 118, 62, 0.4)',
+      abyssDeep: '#1E1418',
+      abyssMid: '#452224',
+      abyssGlow: 'rgba(255, 192, 118, 0.36)',
+      particleMode: 'maple',
+      particleColors: ['#D9402B', '#EC6D33', '#F0B246'],
+      accent: '#F2BC6B',
+    },
+    winter: {
+      id: 'winter',
+      name: '冬 · 踏雪听梅',
+      short: '冬雪',
+      seasonTag: '冬之节气',
+      backdrop: 'assets/skins/skin_winter.jpg',
+      skyTop: '#162436',
+      skyMid: '#233952',
+      skyBot: '#101A28',
+      boardFrameTop: '#32485E',
+      boardFrameRim: '#B9E8FF',
+      boardSkirtLit: '#243547',
+      boardSkirtDark: '#131E2A',
+      tileA: ['#EFF5FA', '#DDE8F2'],
+      tileB: ['#E0ECF5', '#CBDCEB'],
+      tileGrid: 'rgba(120, 174, 214, 0.42)',
+      abyssDeep: '#0B1B2E',
+      abyssMid: '#1C446E',
+      abyssGlow: 'rgba(168, 232, 255, 0.45)',
+      particleMode: 'snow',
+      particleColors: ['#FFFFFF', '#D8F1FF', '#F05D68'],
+      accent: '#9AE3FF',
+    },
+  });
+
+  const SKIN_ORDER = Object.freeze(['classic', 'spring', 'summer', 'autumn', 'winter']);
+
+  // ==================== BOARD MECHANIC AFFIXES (Supercharge the Core Chess Gameplay!) ====================
+  const BOARD_AFFIXES = Object.freeze({
+    none: {
+      id: 'none',
+      name: '澄明古阵',
+      tag: '标准弈法',
+      color: '#E5C680',
+      desc: '标准 6×6 墨阵，借撞击、坠渊与移位误伤克敌制胜。',
+    },
+    ice_slide: {
+      id: 'ice_slide',
+      name: '玄冰滑道',
+      tag: '击退+1滑行',
+      color: '#82F2FF',
+      desc: '棋盘覆霜！所有击退与拉拽距离额外 +1 格，更易打穿撞墙与坠渊连杀。',
+    },
+    thunder_eye: {
+      id: 'thunder_eye',
+      name: '雷鼓阵眼',
+      tag: '踩眼天雷2伤',
+      color: '#FFE078',
+      desc: '阵中亮起 2 处雷鼓阵眼：敌兵被推入或拉入阵眼时，立刻降下天雷受 2 点伤害！',
+    },
+    wind_boost: {
+      id: 'wind_boost',
+      name: '疾风借势',
+      tag: '斩杀减冷却',
+      color: '#6CE7C6',
+      desc: '清风贯阵！每次击杀敌兵额外令全部技能冷却 -1，畅享极致连招。',
+    },
+    elite_frenzy: {
+      id: 'elite_frenzy',
+      name: '玄甲精英',
+      tag: '高危·丰厚奖赏',
+      color: '#F07360',
+      desc: '敌阵强悍（首敌生命 +1），但破阵额外赏赐 +30 墨玉与双倍战意！',
+    },
+  });
+
+  // ==================== SIMULATED UNIVERSE ROGUELIKE EVENTS ("仙舟奇遇") ====================
+  const ROGUELIKE_EVENTS = Object.freeze([
+    {
+      id: 'ev_chess_stall',
+      title: '古棋残摊',
+      subtitle: '云雾深处有老弈者守着一盘残局',
+      desc: '老弈者捻须笑道：“舍一滴心头血，可换一枚传世金印；若求稳妥，便收下这袋墨玉。”',
+      choices: [
+        { id: 'blood_relic', label: '舍 1 血换随机赐福印', desc: '生命 -1（至少保留 1 血），立刻获得 1 枚未持有赐福印', tone: 'gold' },
+        { id: 'take_gold', label: '拱手收下 28 墨玉', desc: '稳健积累经济，留待墨玉商店招募与淬炼', tone: 'jade' },
+      ],
+    },
+    {
+      id: 'ev_spring_pavilion',
+      title: '灵泉听琴',
+      subtitle: '清泉石上流，琴音涤荡战尘',
+      desc: '你在亭中小憩片刻，周身气脉舒展。可选择温养伤势，或直接蓄满满屏大招战意。',
+      choices: [
+        { id: 'heal_two', label: '掬泉回春（恢复 2 血）', desc: '生命 +2（不超过上限），并恢复满额悔棋次数', tone: 'jade' },
+        { id: 'charge_ult', label: '听琴聚势（下场开局满大招）', desc: '下场开局直接自带 3 层大招能量 + 1 点护盾！', tone: 'gold' },
+      ],
+    },
+    {
+      id: 'ev_ally_shrine',
+      title: '青瓷弈祠',
+      subtitle: '祠中沉睡着两尊古仙舟机关弈子',
+      desc: '你以墨玉点化一尊弈子随你出阵，今后每战都会自动为你协战推敌！',
+      choices: [
+        { id: 'recruit_blade', label: '点化「青瓷剑侍」入阵', desc: '免费获得 1 名自动近战击退弈子（上限 2 名）', tone: 'jade' },
+        { id: 'recruit_archer', label: '点化「机关灵弩」入阵', desc: '免费获得 1 名自动远程点射弈子（上限 2 名）', tone: 'gold' },
+        { id: 'take_gold_small', label: '带走祠中 22 墨玉', desc: '若阵位已满或偏爱独行，可改取墨玉', tone: 'ghost' },
+      ],
+    },
+    {
+      id: 'ev_forge_altar',
+      title: '星轨淬锋台',
+      subtitle: '天外星火在石台上静静燃烧',
+      desc: '将随身兵刃投入星火淬炼，可拓宽体魄上限，或以墨玉赌一次天机双印。',
+      choices: [
+        { id: 'max_hp_up', label: '星火锻体（生命上限 +1 并回 1 血）', desc: '永久提升容错率，直面幕底墨王更从容', tone: 'jade' },
+        { id: 'gold_relic', label: '耗 25 墨玉淬炼赐福印', desc: '花费 25 墨玉立刻随机铭刻 1 枚新赐福印', tone: 'gold' },
+      ],
+    },
+  ]);
+
   const MODES = Object.freeze({
     campaign: {
       id: 'campaign',
-      name: '模拟演武',
-      en: 'SIMULATED SANCTUARY',
-      tag: '主线 7 阵 + 羁绊',
-      desc: '闯过七重生态墨阵迎战墨王，集齐命途赐福激活 2 件套羁绊，并用墨玉刷新与淬炼。',
+      name: '星盘演武',
+      en: 'ROGUELIKE JOURNEY',
+      tag: '三幕分岔路线',
+      desc: '横跨三幕九阵与分岔棋路：自选精英阵、奇遇事件、墨玉市集与特殊词缀，直面墨王！',
     },
     autochess: {
       id: 'autochess',
       name: '弈子协战',
       en: 'SYNERGY CHESS',
       tag: '自走棋助战',
-      desc: '开局携「青瓷剑侍」并肩作战，阵间可用墨玉招募更多自动弈子，配合主角打地形连击。',
+      desc: '开局携「青瓷剑侍」并肩作战，三幕分岔路途中招募升级自动弈子，配合主角打连击。',
     },
     puzzle: {
       id: 'puzzle',
       name: '残局破阵',
       en: 'TACTICAL PUZZLES',
       tag: '5 关限步解谜',
-      desc: '精选 1–2 回合极限清场残局，考验撞击连锁、诱敌误伤、火傀爆破与越渊疾闪。',
+      desc: '精选 1 回合极限清场残局，考验撞击连锁、诱敌误伤、火傀爆破与越渊疾闪。',
     },
     daily: {
       id: 'daily',
       name: '每日秘境',
       en: 'DAILY ENDLESS',
-      tag: '固定种子无尽',
-      desc: '每日固定棋局种子直入高强度无尽演武，冲击当日极限阵次与最高得分。',
+      tag: '每日特殊词缀',
+      desc: '每日固定种子 + 专属棋盘法则直入高强度无尽演武，冲击当日极限阵次与最高分。',
     },
   });
 
@@ -82,7 +416,7 @@
       color: '#47C9A6',
       art: 'assets/ui/card_hunt.jpg',
       threshold: 2,
-      bonusDesc: '【2 件共鸣】每次「疾闪」穿刺或斩杀额外 +1 层剑意，并立刻获得 1 点护盾',
+      bonusDesc: '【2 件共鸣】每次主动技能命中或斩杀额外 +1 层能量，并立刻获得 1 点护盾',
     },
     preservation: {
       id: 'preservation',
@@ -92,7 +426,7 @@
       color: '#E5B856',
       art: 'assets/ui/card_preservation.jpg',
       threshold: 2,
-      bonusDesc: '【2 件共鸣】每回合若上回合无伤则自动获得 1 点护盾；格挡攻击额外 +1 剑意',
+      bonusDesc: '【2 件共鸣】每回合若上回合无伤则自动获得 1 点护盾；格挡攻击额外 +1 能量',
     },
   });
 
@@ -190,7 +524,6 @@
     },
   });
 
-  // Simulated Universe Style Blessings / Seals with Path & Rarity!
   const RELICS = Object.freeze([
     {
       id: 'heavy_palm',
@@ -199,7 +532,7 @@
       path: 'destruction',
       rarity: 3,
       tag: '破军 · 击退',
-      desc: '挥斩与「震掌」的击退距离 +1 格（变为 2 格）',
+      desc: '挥斩与二技能的击退/拉拽距离 +1 格',
     },
     {
       id: 'shatter',
@@ -234,8 +567,8 @@
       glyph: '影',
       path: 'hunt',
       rarity: 2,
-      tag: '迅影 · 疾闪',
-      desc: '「疾闪」冷却上限 -1，且对路径上首个敌人伤害 +1',
+      tag: '迅影 · 一技能',
+      desc: '一技能冷却上限 -1，且对首个命中目标伤害 +1',
     },
     {
       id: 'first_strike',
@@ -244,7 +577,7 @@
       path: 'hunt',
       rarity: 2,
       tag: '迅影 · 开局',
-      desc: '每阵开局自带 1 点护盾、1 层剑意，且所有技能冷却清零',
+      desc: '每阵开局自带 1 点护盾、1 层大招能量，且所有技能冷却清零',
     },
     {
       id: 'jade_guard',
@@ -267,66 +600,16 @@
   ]);
 
   const FLOOR_PRESETS = Object.freeze([
-    {
-      floor: 1,
-      title: '初入墨阵',
-      subtitle: '借势推撞，坠渊必杀',
-      pillars: 1,
-      abyss: 2,
-      enemies: ['striker', 'striker'],
-    },
-    {
-      floor: 2,
-      title: '穿杨之矢',
-      subtitle: '移形换位，诱敌自伤',
-      pillars: 2,
-      abyss: 2,
-      enemies: ['striker', 'striker', 'archer'],
-    },
-    {
-      floor: 3,
-      title: '重锤破军',
-      subtitle: '巧借铁卫重劈之力',
-      pillars: 2,
-      abyss: 2,
-      enemies: ['brute', 'striker', 'striker'],
-    },
-    {
-      floor: 4,
-      title: '流火连营',
-      subtitle: '推火傀入敌阵，一触即发',
-      pillars: 1,
-      abyss: 2,
-      enemies: ['cinder', 'archer', 'striker', 'striker'],
-    },
-    {
-      floor: 5,
-      title: '四面合围',
-      subtitle: '步步为营，借力清场',
-      pillars: 2,
-      abyss: 3,
-      enemies: ['brute', 'cinder', 'archer', 'archer'],
-    },
-    {
-      floor: 6,
-      title: '墨渊绝境',
-      subtitle: '窄路相逢，寸步不让',
-      pillars: 2,
-      abyss: 3,
-      enemies: ['brute', 'brute', 'cinder', 'archer', 'striker'],
-    },
-    {
-      floor: 7,
-      title: '墨王终局',
-      subtitle: '阵心对弈，定鼎乾坤',
-      pillars: 2,
-      abyss: 2,
-      enemies: ['boss', 'archer', 'striker', 'striker'],
-      isBossFloor: true,
-    },
+    { floor: 1, title: '初入墨阵', subtitle: '借势推撞，坠渊必杀', pillars: 1, abyss: 2, enemies: ['striker', 'striker'] },
+    { floor: 2, title: '穿杨之矢', subtitle: '移形换位，诱敌自伤', pillars: 2, abyss: 2, enemies: ['striker', 'striker', 'archer'] },
+    { floor: 3, title: '重锤破军', subtitle: '巧借铁卫重劈之力', pillars: 2, abyss: 2, enemies: ['brute', 'striker', 'striker'] },
+    { floor: 4, title: '流火连营', subtitle: '推火傀入敌阵，一触即发', pillars: 1, abyss: 2, enemies: ['cinder', 'archer', 'striker', 'striker'] },
+    { floor: 5, title: '四面合围', subtitle: '步步为营，借力清场', pillars: 2, abyss: 3, enemies: ['brute', 'cinder', 'archer', 'archer'] },
+    { floor: 6, title: '墨渊绝境', subtitle: '窄路相逢，寸步不让', pillars: 2, abyss: 3, enemies: ['brute', 'brute', 'cinder', 'archer', 'striker'] },
+    { floor: 7, title: '墨王终局', subtitle: '阵心对弈，定鼎乾坤', pillars: 2, abyss: 2, enemies: ['boss', 'archer', 'striker', 'striker'], isBossFloor: true },
   ]);
 
-  // 5 Curated 1-2 Turn Lethal Tactical Puzzles ("残局破阵")
+  // 5 Curated 1-Turn Lethal Tactical Puzzles ("残局破阵")
   const PUZZLES = Object.freeze([
     {
       id: 'pz_1',
@@ -349,7 +632,7 @@
       id: 'pz_2',
       title: '借矢诛敌',
       subtitle: '1 回合内借矢射杀铁卫并送弩手入爆阵',
-      hint: '弩手已朝东锁定射界！朝南挥斩将弩手推至火傀北侧：它先射杀残血铁卫，再被火傀自爆带走！',
+      hint: '弩手已朝右锁定射界！朝下挥斩将弩手推至火傀北侧：它先射杀残血铁卫，再被火傀自爆带走！',
       parTurns: 1,
       floorVisual: 2,
       player: { x: 1, y: 1, hp: 3, maxHp: 3, momentum: 0, cooldowns: { dash: 2, pulse: 2 } },
@@ -366,7 +649,7 @@
       id: 'pz_3',
       title: '连环落渊',
       subtitle: '1 回合内借助连环印连锁全歼',
-      hint: '你持有「连环印」与「破势斩」剑意，朝东一记重斩即可触发连锁推落墨渊！',
+      hint: '你持有「连环印」与满层「破势斩」剑意，朝右一记重斩即可触发连锁推落墨渊！',
       parTurns: 1,
       floorVisual: 4,
       player: { x: 1, y: 2, hp: 3, maxHp: 3, momentum: 3, cooldowns: { dash: 2, pulse: 2 } },
@@ -399,7 +682,7 @@
       id: 'pz_5',
       title: '一闪绝尘',
       subtitle: '1 回合内飞越断渊斩杀隔岸双敌',
-      hint: '「疾闪」可以飞越墨渊断崖！持有「影步印」时首个目标受 2 伤，长拖直穿至东岸即可全歼。',
+      hint: '「疾闪」可以飞越墨渊断崖！持有「影步印」时首个目标受 2 伤，直线穿至右侧即可全歼。',
       parTurns: 1,
       floorVisual: 6,
       player: { x: 0, y: 2, hp: 3, maxHp: 3, momentum: 0, cooldowns: { dash: 0, pulse: 2 } },
@@ -462,9 +745,16 @@
   return {
     BOARD_SIZE,
     CAMPAIGN_FLOORS,
+    JOURNEY_STEPS,
     TILE,
     DIRS,
     DIAG_DIRS,
+    HEROES,
+    HERO_ORDER,
+    BOARD_SKINS,
+    SKIN_ORDER,
+    BOARD_AFFIXES,
+    ROGUELIKE_EVENTS,
     MODES,
     PATHS,
     ENEMY_TYPES,

@@ -20,17 +20,23 @@
 
   const SPRITE_FILES = Object.freeze({
     hero: 'assets/sprites/hero.png',
+    hero_frost: 'assets/sprites/hero_frost.png',
+    hero_ember: 'assets/sprites/hero_ember.png',
     striker: 'assets/sprites/striker.png',
     archer: 'assets/sprites/archer.png',
     brute: 'assets/sprites/brute.png',
     cinder: 'assets/sprites/cinder.png',
     boss: 'assets/sprites/boss.png',
     prop_maple: 'assets/sprites/prop_maple.png',
-    blender_biome_0: 'assets/maps/biome_0.png',
-    blender_biome_1: 'assets/maps/biome_1.png',
-    blender_biome_2: 'assets/maps/biome_2.png',
-    blender_biome_3: 'assets/maps/biome_3.png',
     blender_pillar: 'assets/maps/tile_pillar.png',
+    ult_ink: 'assets/ui/ult_ink.jpg',
+    ult_frost: 'assets/ui/ult_frost.jpg',
+    ult_ember: 'assets/ui/ult_ember.jpg',
+    skin_classic: 'assets/skins/skin_classic.jpg',
+    skin_spring: 'assets/skins/skin_spring.jpg',
+    skin_summer: 'assets/skins/skin_summer.jpg',
+    skin_autumn: 'assets/skins/skin_autumn.jpg',
+    skin_winter: 'assets/skins/skin_winter.jpg',
   });
 
   // 4 distinct ecological sanctuary biomes across the 7 floors + Endless
@@ -172,14 +178,16 @@
       this.ctx = canvas.getContext('2d');
       this.audio = audio;
 
-      this.logicalW = 1280;
-      this.logicalH = 760;
-      this.mapRect = { x: 160, y: 20, w: 960, h: 720 };
-      this.tw = 52;
-      this.th = 38;
-      this.originX = 640;
-      this.originY = 200;
-      this.cliffDepth = 56;
+      this.logicalW = 430;
+      this.logicalH = 820;
+      this.boardGeom = { cx: 215, topY: 220, botY: 540, frontW: 400, backW: 312, h: 320 };
+      this.tw = 32;
+      this.th = 26;
+      this.cliffDepth = 34;
+      this.skinPreference = 'auto'; // 'auto' | 'classic' | 'spring' | 'summer' | 'autumn' | 'winter'
+      this.stageIntro = null;
+      this.lightningBolts = [];
+      this.tethers = [];
 
       this.state = null;
       this.displayState = null;
@@ -302,6 +310,25 @@
       return list;
     }
 
+    setBoardSkin(skinId) {
+      if (skinId === 'auto' || (C.BOARD_SKINS && C.BOARD_SKINS[skinId])) {
+        this.skinPreference = skinId;
+      }
+    }
+
+    _resolveSkin(st) {
+      const skins = C.BOARD_SKINS || {};
+      if (this.skinPreference && this.skinPreference !== 'auto' && skins[this.skinPreference]) {
+        return skins[this.skinPreference];
+      }
+      if (!st) return skins.classic || BIOMES[0];
+      const step = st.useBranchingMap ? (st.journeyStep || st.floor || 1) : (st.floor || 1);
+      if (st.isBossFloor && step >= 7) return skins.autumn || skins.classic;
+      const cycle = ['classic', 'spring', 'summer', 'autumn', 'winter'];
+      const key = cycle[(Math.max(1, step) - 1) % cycle.length];
+      return skins[key] || skins.classic;
+    }
+
     resize() {
       const rect = this.canvas.getBoundingClientRect();
       const cssW = Math.max(300, Math.floor(rect.width || window.innerWidth || 430));
@@ -311,70 +338,53 @@
       this.logicalW = cssW;
       this.logicalH = cssH;
 
-      const isPortrait = cssH >= cssW * 1.15;
-      const calib = typeof window !== 'undefined' ? window.InkstepBlenderCalibration : null;
+      // Auto-Chess Front-Facing 2.5D Perspective Board (like Golden Spatula / TFT)
+      // Strict orthogonal UP/DOWN/LEFT/RIGHT controls with generous thumb tap targets!
+      const topSafe = Math.min(130, Math.max(102, cssH * 0.148));
+      const bottomSafe = Math.min(188, Math.max(154, cssH * 0.215));
+      const availH = Math.max(250, cssH - topSafe - bottomSafe);
 
-      if (isPortrait && calib && calib.twNorm && calib.thNorm) {
-        // Portrait-First framing: center the playable 6x6 isometric diamond heroically between top HUD & bottom dock!
-        const topSafe = Math.min(126, Math.max(96, cssH * 0.145));
-        const bottomSafe = Math.min(182, Math.max(146, cssH * 0.21));
-        const availH = Math.max(260, cssH - topSafe - bottomSafe);
-        const safeCenterY = topSafe + availH * 0.52;
+      const frontW = Math.min(cssW - 18, availH * 1.12);
+      const backW = frontW * 0.78;
+      const boardH = Math.min(availH * 0.72, frontW * 0.79);
+      const boardTopY = Math.round(topSafe + (availH - boardH) * 0.52);
 
-        // Playable 6x6 diamond spans ~65.52% of mapW and ~48.49% of mapH
-        const playableWidthRatio = 0.6552;
-        const mapWByW = (cssW - 14) / playableWidthRatio;
-        const mapWByH = (availH / 0.62) * (4 / 3);
-        const mapW = Math.min(mapWByW, mapWByH);
-        const mapH = mapW * 0.75;
-        const mapX = Math.round((cssW - mapW) * 0.5);
-        // Align diamond center (yNorm ≈ 0.5154) right onto safeCenterY
-        const mapY = Math.round(safeCenterY - 0.5154 * mapH);
-        this.mapRect = { x: mapX, y: mapY, w: mapW, h: mapH };
+      this.boardGeom = {
+        cx: cssW * 0.5,
+        topY: boardTopY,
+        botY: boardTopY + boardH,
+        frontW,
+        backW,
+        h: boardH,
+      };
 
-        this.originX = mapX + calib.originXNorm * mapW;
-        this.originY = mapY + calib.originYNorm * mapH;
-        this.tw = calib.twNorm * mapW;
-        this.th = calib.thNorm * mapH;
-        this.cliffDepth = Math.max(32, Math.round(this.tw * 1.12));
-      } else {
-        const availH = Math.max(320, cssH - 120);
-        const availW = Math.max(320, cssW - 24);
-        const mapH = Math.min(availH, availW * 0.75);
-        const mapW = mapH * (4 / 3);
-        const mapX = Math.round((cssW - mapW) * 0.5);
-        const mapY = Math.round((cssH - mapH) * 0.5) + 4;
-        this.mapRect = { x: mapX, y: mapY, w: mapW, h: mapH };
-
-        if (calib && calib.twNorm && calib.thNorm) {
-          this.originX = mapX + calib.originXNorm * mapW;
-          this.originY = mapY + calib.originYNorm * mapH;
-          this.tw = calib.twNorm * mapW;
-          this.th = calib.thNorm * mapH;
-          this.cliffDepth = Math.max(36, Math.round(this.tw * 1.15));
-        } else {
-          const maxTwByW = (mapW * 0.84) / (BOARD_SIZE * 2);
-          const maxTwByH = (mapH * 0.62) / (BOARD_SIZE * 2 * 0.555);
-          this.tw = Math.min(maxTwByW, maxTwByH);
-          this.th = this.tw * 0.555;
-          this.cliffDepth = Math.max(34, Math.round(this.tw * 1.05));
-          this.originX = mapX + mapW * 0.5;
-          const diamondH = BOARD_SIZE * 2 * this.th;
-          this.originY = mapY + Math.round((mapH - diamondH - this.cliffDepth * 0.45) * 0.5) + Math.round(this.tw * 0.42);
-        }
-      }
+      const avgW = (frontW + backW) * 0.5;
+      this.tw = avgW / (BOARD_SIZE * 2);
+      this.th = boardH / (BOARD_SIZE * 2);
+      this.cliffDepth = Math.max(24, Math.round(boardH * 0.105));
 
       this.camFocusX = this.logicalW * 0.5;
-      this.camFocusY = this.logicalH * 0.46;
+      this.camFocusY = boardTopY + boardH * 0.5;
       this.canvas.width = Math.round(cssW * dpr);
       this.canvas.height = Math.round(cssH * dpr);
       this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
 
+    _depthScale(gy) {
+      const v = Math.max(0, Math.min(1, gy / BOARD_SIZE));
+      return 0.80 + 0.22 * v;
+    }
+
+    // Front-facing 2.5D perspective projection: gx left->right, gy far(top)->near(bottom)!
     project(gx, gy, z = 0) {
+      const g = this.boardGeom;
+      const v = gy / BOARD_SIZE;
+      const t = v * (0.82 + 0.18 * v);
+      const rowW = g.backW + (g.frontW - g.backW) * t;
+      const zScale = 0.82 + 0.20 * Math.max(0, Math.min(1, t));
       return {
-        x: this.originX + (gx - gy) * this.tw,
-        y: this.originY + (gx + gy) * this.th - z,
+        x: g.cx + (gx / BOARD_SIZE - 0.5) * rowW,
+        y: g.topY + g.h * t - z * zScale,
       };
     }
 
@@ -382,7 +392,7 @@
       return this.project(gx + 0.5, gy + 0.5, z);
     }
 
-    // Accurate 2.5D hit-test: checks standing full-body character silhouettes front-to-back first, then ground flagstones
+    // Exact inverse perspective hit-test: standing units front-to-back first, then perspective grid tiles!
     screenToTile(clientX, clientY) {
       const rect = this.canvas.getBoundingClientRect();
       const px = clientX - rect.left;
@@ -392,24 +402,35 @@
       if (st && !this.isAnimating) {
         const units = [];
         if (st.player && st.player.hp > 0) units.push(st.player);
+        for (const a of st.allies || []) {
+          if (a.hp > 0) units.push(a);
+        }
         for (const e of st.enemies) {
           if (e.hp > 0) units.push(e);
         }
-        units.sort((a, b) => (b.x + b.y) - (a.x + a.y));
+        units.sort((a, b) => b.y - a.y);
         for (const u of units) {
           const foot = this.tileCenter(u.x, u.y, 0);
-          const h = this.tw * getSpriteHeightRatio(u);
-          const halfW = h * 0.28;
-          if (px >= foot.x - halfW && px <= foot.x + halfW && py >= foot.y - h * 0.92 && py <= foot.y + 8) {
+          const ds = this._depthScale(u.y + 0.5);
+          const h = this.tw * getSpriteHeightRatio(u) * 1.18 * ds;
+          const halfW = Math.max(22, h * 0.28);
+          if (px >= foot.x - halfW && px <= foot.x + halfW && py >= foot.y - h * 0.9 && py <= foot.y + 10) {
             return { x: u.x, y: u.y };
           }
         }
       }
 
-      const dx = (px - this.originX) / this.tw;
-      const dy = (py - this.originY) / this.th;
-      const gx = Math.floor((dx + dy) / 2);
-      const gy = Math.floor((dy - dx) / 2);
+      const g = this.boardGeom;
+      const t = (py - g.topY) / Math.max(1, g.h);
+      if (t < -0.02 || t > 1.03) return null;
+      const clampedT = Math.max(0, Math.min(1, t));
+      // Invert t = 0.18*v^2 + 0.82*v
+      const v = (-0.82 + Math.sqrt(0.82 * 0.82 + 0.72 * clampedT)) / 0.36;
+      const rowW = g.backW + (g.frontW - g.backW) * clampedT;
+      const u = (px - g.cx) / Math.max(1, rowW) + 0.5;
+      if (u < 0 || u >= 1 || v < 0 || v >= 1) return null;
+      const gx = Math.floor(u * BOARD_SIZE);
+      const gy = Math.floor(v * BOARD_SIZE);
       if (gx < 0 || gx >= BOARD_SIZE || gy < 0 || gy >= BOARD_SIZE) return null;
       return { x: gx, y: gy };
     }
@@ -818,10 +839,95 @@
       };
     }
 
-    // Full-screen Honkai: Star Rail Ultimate / Key-Kill Finisher Cut-In Spectacle!
-    async playStarRailCutIn({ title, subtitle, gx, gy, accent = '#F8DC88', secondary = '#E64E3D', pan = 0 }) {
+    spawnLightning(gx, gy, color = '#FFE588') {
+      const pt = this.tileCenter(gx, gy, 4);
+      const segs = [];
+      let curX = pt.x + (Math.random() - 0.5) * 26;
+      const topY = Math.max(0, pt.y - 260);
+      const steps = 8;
+      for (let i = 0; i <= steps; i++) {
+        const u = i / steps;
+        const y = topY + (pt.y - topY) * u;
+        const x = i === steps ? pt.x : curX + (pt.x - curX) * (u * 0.55) + (Math.random() - 0.5) * 28 * (1 - u);
+        segs.push({ x, y });
+        curX = x;
+      }
+      this.lightningBolts.push({ segs, color, life: 0, maxLife: 0.32 });
+    }
+
+    spawnEnergyTether(fromGx, fromGy, toGx, toGy, color = '#82F2FF', maxLife = 0.34) {
+      const a = this.tileCenter(fromGx, fromGy, 32);
+      const b = this.tileCenter(toGx, toGy, 32);
+      this.tethers.push({ x1: a.x, y1: a.y, x2: b.x, y2: b.y, color, life: 0, maxLife });
+    }
+
+    // Atmospheric Stage Intro / Boss Warning Cutscene with staggered Go-stone chess-piece drop-in!
+    async playStageIntro(st) {
+      if (!st) return;
+      this.isAnimating = true;
+      const skin = this._resolveSkin(st);
+      const affixInfo = C.BOARD_AFFIXES && st.affix && st.affix !== 'none' ? C.BOARD_AFFIXES[st.affix] : null;
+      const isBoss = Boolean(st.isBossFloor);
+
+      // Lift all units above the board so they drop into place like real chess pieces!
+      const dropUnits = [];
+      for (const [id, vis] of this.unitVisuals.entries()) {
+        vis.z = 115;
+        vis.alpha = 0;
+        dropUnits.push({ id, vis });
+      }
+
+      this.stageIntro = {
+        title: isBoss ? '墨王临阵 · 终局对弈' : st.floorTitle || `第 ${st.floor} 阵`,
+        subtitle: affixInfo ? `${affixInfo.name} · ${affixInfo.tag}` : st.floorSubtitle || skin.name,
+        tag: isBoss ? 'BOSS WARNING' : skin.seasonTag || '仙舟棋局',
+        accent: isBoss ? '#FF6B57' : skin.accent || '#F8DC88',
+        isBoss,
+        life: 0,
+        maxLife: isBoss ? 1.15 : 0.92,
+      };
+
+      if (isBoss) {
+        this.audio.playPulse(0);
+        this.triggerShake(7, 0.22);
+      }
+
+      // Drop pieces onto the board one by one with crisp Yunzi Go-stone placement clacks!
+      for (let i = 0; i < dropUnits.length; i++) {
+        const { vis } = dropUnits[i];
+        vis.alpha = 1;
+        vis.fromX = vis.x;
+        vis.fromY = vis.y;
+        vis.toX = vis.x;
+        vis.toY = vis.y;
+        vis.dropStartZ = 92;
+        vis.dropT = 0;
+        vis.squashX = 1.18;
+        vis.squashY = 0.84;
+        if (i < 6) {
+          this.audio.playMove(this._tilePan(vis.x, vis.y));
+        }
+        this.spawnRipple(vis.x, vis.y, this.tw * 0.85, skin.accent || '#E5C680', 1, 2.2);
+        await this._delay(62);
+      }
+
+      await this._delay(isBoss ? 520 : 340);
+      for (const { vis } of dropUnits) {
+        vis.z = 0;
+        vis.alpha = 1;
+        vis.dropStartZ = 0;
+        vis.dropT = 1;
+      }
+      this.isAnimating = false;
+    }
+
+    // Full-screen Honkai: Star Rail Ultimate / Key-Kill Finisher Cut-In Spectacle with 2K Hero Splash Art!
+    async playStarRailCutIn({ title, subtitle, gx, gy, accent = '#F8DC88', secondary = '#E64E3D', pan = 0, heroId = null, isUltimate = false }) {
       const pt = this.tileCenter(gx, gy, 36);
-      const totalDur = Math.max(0.58, 0.78 * this.paceScale);
+      const st = this.displayState || this.state;
+      const hero = (heroId && C.HEROES && C.HEROES[heroId]) || E.getHeroSpec(st);
+      const ultKey = hero.id === 'frost_guqin' ? 'ult_frost' : hero.id === 'ember_artificer' ? 'ult_ember' : 'ult_ink';
+      const totalDur = Math.max(0.68, (isUltimate ? 1.15 : 0.82) * this.paceScale);
       this.camFocusX = pt.x;
       this.camFocusY = pt.y;
 
@@ -830,6 +936,9 @@
         subtitle,
         accent,
         secondary,
+        ultKey,
+        heroSpriteKey: hero.sprite || 'hero',
+        isUltimate,
         targetX: pt.x,
         targetY: pt.y,
         life: 0,
@@ -843,20 +952,18 @@
         this.audio.playEmpoweredStrike(pan);
       }
 
-      // Wait until the full-screen mega-slash impact beat (~46% of cut-in)
-      await this._delay(Math.round(totalDur * 460));
+      // Wait until the full-screen mega-slash impact beat (~48% of cut-in)
+      await this._delay(Math.round(totalDur * 480));
 
-      // Impact beat: dramatic 1-frame flash, 90ms hitstop, giant starburst & stretched gold sparks
-      this.triggerScreenFlash('#FFF6D6', 0.42, 0.16, 'full');
-      this.triggerShake(11, 0.24);
-      this.triggerHitstop(0.088);
-      this.spawnStarburst(gx, gy, accent, 72, 8, 42);
-      this.spawnRipple(gx, gy, this.tw * 2.2, accent, 10, 6);
-      this.spawnRipple(gx, gy, this.tw * 1.45, '#FFFFFF', 16, 3.5);
-      this.spawnParticles(gx, gy, 28, accent, 250, [2.6, 5.8], 40, 'spark');
+      this.triggerScreenFlash('#FFF6D6', isUltimate ? 0.5 : 0.38, 0.18, 'full');
+      this.triggerShake(isUltimate ? 13 : 10, 0.26);
+      this.triggerHitstop(isUltimate ? 0.105 : 0.085);
+      this.spawnStarburst(gx, gy, accent, isUltimate ? 86 : 68, 8, 42);
+      this.spawnRipple(gx, gy, this.tw * 2.6, accent, 10, 6);
+      this.spawnRipple(gx, gy, this.tw * 1.65, '#FFFFFF', 16, 3.5);
+      this.spawnParticles(gx, gy, isUltimate ? 36 : 26, accent, 260, [2.6, 5.8], 40, 'spark');
       this.spawnParticles(gx, gy, 14, '#1B1614', 165, [2.8, 6.2], 32, 'ink');
 
-      // Wait for cinematic tail to resolve smoothly back to gameplay
       await this._delay(Math.round(totalDur * 480));
     }
 
@@ -982,6 +1089,118 @@
           this.spawnParticles(ev.toX, ev.toY, 12, '#7AF0CE', 160, [2.0, 4.4], 20, 'spark');
           this.spawnParticles(ev.toX, ev.toY, 9, PALETTE.inkDeep, 120, [2.2, 5.0], 18, 'ink');
           await this._wait(230);
+        } else if (ev.type === 'hero_swap') {
+          this._setActingUnit('player');
+          const pan = this._tilePan(ev.toX, ev.toY);
+          const target = this._findDisplayUnit(ev.targetId);
+          this.audio.playSynergy(pan);
+          this.spawnDecal(ev.fromX, ev.fromY, 'rune', '#82F2FF', 0.65, 2.0);
+          this.spawnDecal(ev.toX, ev.toY, 'rune', '#82F2FF', 0.65, 2.0);
+          this.spawnEnergyTether(ev.fromX, ev.fromY, ev.toX, ev.toY, '#82F2FF', 0.36);
+          this.spawnRipple(ev.fromX, ev.fromY, this.tw * 1.4, '#82F2FF', 8, 4);
+          this.spawnRipple(ev.toX, ev.toY, this.tw * 1.4, '#82F2FF', 8, 4);
+          this.spawnParticles(ev.fromX, ev.fromY, 14, '#82F2FF', 165, [2.2, 4.8], 30, 'soul');
+          this.spawnParticles(ev.toX, ev.toY, 14, '#82F2FF', 165, [2.2, 4.8], 30, 'soul');
+          this.displayState.player.x = ev.toX;
+          this.displayState.player.y = ev.toY;
+          this._animateUnitSlide('player', ev.toX, ev.toY, 0.24 * this.paceScale, 34);
+          if (target) {
+            target.x = ev.fromX;
+            target.y = ev.fromY;
+            this._animateUnitSlide(target.id, ev.fromX, ev.fromY, 0.24 * this.paceScale, 34);
+          }
+          this.triggerScreenFlash('#9AEFFF', 0.16, 0.14, 'full');
+          this.spawnPopup(ev.toX, ev.toY, '移星换斗!', '#82F2FF', 1.2, 96);
+          await this._wait(290);
+        } else if (ev.type === 'hero_pull') {
+          this._setActingUnit('player');
+          const pan = this._tilePan(ev.x, ev.y);
+          this.audio.playSynergy(pan);
+          this.spawnDecal(ev.x, ev.y, 'rune', '#82F2FF', 0.9, 2.2);
+          this.spawnRipple(ev.x, ev.y, this.tw * 2.2, '#82F2FF', 10, 4.5);
+          for (const tid of ev.targetIds || []) {
+            const tu = this._findDisplayUnit(tid);
+            if (tu) {
+              this.spawnEnergyTether(ev.x, ev.y, tu.x, tu.y, '#82F2FF', 0.36);
+              this.spawnStarburst(tu.x, tu.y, '#B8FAFF', 34, 6, 36);
+            }
+          }
+          this.spawnPopup(ev.x, ev.y, '寒音引!', '#82F2FF', 1.2, 98);
+          await this._wait(240);
+        } else if (ev.type === 'hero_leap') {
+          this._setActingUnit('player');
+          const pan = this._tilePan(ev.toX, ev.toY);
+          this.spawnAfterimages(this.displayState.player, ev.fromX, ev.fromY, ev.toX, ev.toY, 4, '#FFB85C');
+          this.displayState.player.x = ev.toX;
+          this.displayState.player.y = ev.toY;
+          this._animateUnitSlide('player', ev.toX, ev.toY, 0.26 * this.paceScale, 68);
+          this.audio.playDash(pan);
+          await this._wait(220);
+          this.audio.playPulse(pan);
+          this.triggerShake(9, 0.22);
+          this.triggerHitstop(0.052);
+          this.triggerScreenFlash('#FF984F', 0.2, 0.15, 'vignette');
+          this.spawnDecal(ev.toX, ev.toY, 'scorch', 'rgba(42, 18, 12, 0.56)', 0.9, 2.8);
+          this.spawnRipple(ev.toX, ev.toY, this.tw * 2.1, '#FF8C42', 10, 5.5);
+          this.spawnStarburst(ev.toX, ev.toY, '#FFE099', 50, 8, 34);
+          this.spawnParticles(ev.toX, ev.toY, 22, '#FF9E44', 220, [2.4, 5.4], 26, 'spark');
+          this.spawnPopup(ev.toX, ev.toY, '烈焰跃斩!', '#FFB85C', 1.22, 98);
+          await this._wait(220);
+        } else if (ev.type === 'hero_nova') {
+          this._setActingUnit('player');
+          const pan = this._tilePan(ev.x, ev.y);
+          this.audio.playExplosion(pan);
+          this.triggerShake(10, 0.24);
+          this.triggerHitstop(0.056);
+          this.triggerScreenFlash('#FF7B3A', 0.24, 0.18, 'vignette');
+          this.spawnDecal(ev.x, ev.y, 'scorch', 'rgba(48, 20, 14, 0.58)', 1.25, 3.0);
+          this.spawnRipple(ev.x, ev.y, this.tw * 2.8, '#FF7B3A', 10, 6);
+          this.spawnRipple(ev.x, ev.y, this.tw * 1.9, '#FFE299', 16, 4);
+          this.spawnStarburst(ev.x, ev.y, '#FFE5A0', 60, 8, 36);
+          this.spawnParticles(ev.x, ev.y, 26, '#FF8A3D', 235, [2.5, 5.6], 30, 'spark');
+          this.spawnPopup(ev.x, ev.y, '聚火引爆!', '#FFC46B', 1.24, 100);
+          await this._wait(250);
+        } else if (ev.type === 'hero_ultimate') {
+          this._setActingUnit('player');
+          playedMajorCutInThisTurn = true;
+          const hero = (C.HEROES && C.HEROES[ev.heroId]) || E.getHeroSpec(this.displayState);
+          const pan = this._tilePan(ev.x, ev.y);
+          this.spawnDecal(ev.x, ev.y, 'rune', hero.accent, 1.3, 3.2);
+          await this.playStarRailCutIn({
+            title: hero.ult.name,
+            subtitle: hero.ult.en,
+            gx: ev.x,
+            gy: ev.y,
+            accent: hero.accent,
+            secondary: hero.secondary,
+            pan,
+            heroId: hero.id,
+            isUltimate: true,
+          });
+          for (const tid of ev.targetIds || []) {
+            const tu = this._findDisplayUnit(tid);
+            if (tu) {
+              this.spawnStarburst(tu.x, tu.y, hero.accent, 44, 6, 38);
+              this.spawnParticles(tu.x, tu.y, 14, hero.accent, 190, [2.2, 5.0], 34, 'spark');
+            }
+          }
+          await this._wait(180);
+        } else if (ev.type === 'thunder_strike') {
+          const pan = this._tilePan(ev.x, ev.y);
+          this.audio.playPulse(pan);
+          this.spawnLightning(ev.x, ev.y, '#FFE88A');
+          this.triggerShake(8, 0.18);
+          this.triggerHitstop(0.048);
+          this.triggerScreenFlash('#FFF6C2', 0.22, 0.13, 'full');
+          this.spawnStarburst(ev.x, ev.y, '#FFF2A8', 46, 8, 36);
+          this.spawnParticles(ev.x, ev.y, 18, '#FFE88A', 210, [2.2, 4.8], 34, 'spark');
+          this.spawnPopup(ev.x, ev.y, `天雷 -${ev.dmg}!`, '#FFE88A', 1.24, 96);
+          await this._wait(210);
+        } else if (ev.type === 'enemy_frozen') {
+          this.spawnRipple(ev.x, ev.y, this.tw * 1.1, '#82F2FF', 10, 3.5);
+          this.spawnParticles(ev.x, ev.y, 12, '#B8FAFF', 120, [2.4, 4.8], 34, 'shard');
+          this.spawnPopup(ev.x, ev.y, '冰封断攻!', '#82F2FF', 1.15, 96);
+          await this._wait(120);
         } else if (ev.type === 'player_pulse') {
           this._setActingUnit('player');
           const pan = this._tilePan(ev.x, ev.y);
@@ -1295,6 +1514,10 @@
         this.phaseBanner.life += dt;
         if (this.phaseBanner.life >= this.phaseBanner.maxLife) this.phaseBanner = null;
       }
+      if (this.stageIntro) {
+        this.stageIntro.life += dt;
+        if (this.stageIntro.life >= this.stageIntro.maxLife) this.stageIntro = null;
+      }
       if (this.cutIn) {
         this.cutIn.life += dt;
         const ct = Math.min(1, this.cutIn.life / this.cutIn.maxLife);
@@ -1330,7 +1553,14 @@
       if (Math.abs(this.camKickY) < 0.08) this.camKickY = 0;
 
       for (const vis of this.unitVisuals.values()) {
-        if (vis.moveT < 1) {
+        if (vis.dropStartZ && vis.dropT < 1) {
+          vis.dropT = Math.min(1, vis.dropT + dt / 0.22);
+          vis.z = vis.dropStartZ * (1 - easeOutCubic(vis.dropT));
+          if (vis.dropT >= 1) {
+            vis.z = 0;
+            vis.dropStartZ = 0;
+          }
+        } else if (vis.moveT < 1) {
           vis.moveT = Math.min(1, vis.moveT + dt / vis.moveDur);
           const e = easeOutCubic(vis.moveT);
           vis.x = vis.fromX + (vis.toX - vis.fromX) * e;
@@ -1420,6 +1650,16 @@
         return g.life < g.maxLife;
       });
 
+      this.lightningBolts = this.lightningBolts.filter((lb) => {
+        lb.life += dt;
+        return lb.life < lb.maxLife;
+      });
+
+      this.tethers = this.tethers.filter((te) => {
+        te.life += dt;
+        return te.life < te.maxLife;
+      });
+
       this.particles = this.particles.filter((p) => {
         p.life += dt;
         p.x += p.vx * dt;
@@ -1450,9 +1690,7 @@
       const st = this.displayState || this.state;
       if (!st || !st.board || st.board.length === 0) return;
 
-      const biomeIdx = getBiomeIndex(st);
-      const biome = BIOMES[biomeIdx];
-      const blenderIsland = this.sprites[`blender_biome_${biomeIdx}`] || this.sprites.blender_biome_0 || null;
+      const skin = this._resolveSkin(st);
 
       ctx.save();
       let camX = this.camKickX;
@@ -1471,22 +1709,16 @@
         ctx.translate(camX, camY);
       }
 
-      // 1. Atmospheric ink-wash mountain valley sky & clouds
-      this._drawValleyBackdrop(ctx, biome);
+      // 1. Google Flow 2K Seasonal Scenic World Backdrop (Classic / Spring / Summer / Autumn / Winter!)
+      this._drawSkinBackdrop(ctx, skin);
 
-      // 2. Real Blender 3D rendered floating ecological sanctuary island (falls back seamlessly to procedural island while loading)
-      if (blenderIsland) {
-        this._drawBlenderIsland(ctx, blenderIsland, st, biome);
-        this._drawAbyssCutoutsOnly(ctx, st, biome);
-      } else {
-        this._drawSanctuaryIslandCliff(ctx, st, biome);
-        this._drawEcologicalTiles(ctx, st, biome);
-      }
+      // 2. Exquisite Front-Facing Auto-Chess 2.5D Perspective Carved Jade/Stone Chessboard
+      this._drawAutoChessBoard(ctx, st, skin);
 
       // 3. Persistent battle ground decals (ink splatters, stone cracks, Xianzhou pulse runes, scorched rings)
       this._drawGroundDecals(ctx);
 
-      // 4. Ground-level subtle runes, enemy attack telegraphs & hover preview
+      // 4. Ground-level enemy attack telegraphs, valid move/skill highlights & hover preview
       if (!this.isAnimating) {
         this._drawEnemyTelegraphs(ctx, st);
         this._drawValidActionHighlights(ctx, st);
@@ -1495,11 +1727,11 @@
         this._drawFlashTiles(ctx, this.activeTelegraphFlash.tiles);
       }
 
-      // 5. Dash afterimages + depth-sorted standing objects: stone lanterns, full-body characters & preview ghosts
+      // 5. Dash afterimages + strict row-sorted 2.5D standing entities (stone lanterns, heroes, allies, enemies)
       this._drawAfterimages(ctx);
-      this._drawDepthSortedEntities(ctx, st, biome, Boolean(blenderIsland));
+      this._drawDepthSortedEntities(ctx, st, skin, true);
 
-      // 6. Elevated 3D parabolic preview arcs, chess-piece drag tether, tap-confirm halo, AI beacon & floating badges
+      // 6. Elevated parabolic preview arcs, chess-piece drag tether, tap-confirm halo, AI beacon & floating badges
       if (!this.isAnimating) {
         if (this.aiBeacon) this._drawAiBeacon(ctx);
         if (this.dragVisual) this._drawDragTether(ctx, st);
@@ -1507,16 +1739,271 @@
         if (this.preview) this._drawHoverOverlayArcsAndBadges(ctx, st);
       }
 
-      // 7. Combat slashes, starbursts, projectiles, geysers, particles, popups & living ambient atmosphere
+      // 7. Combat slashes, starbursts, lightning, tethers, projectiles, particles, popups & seasonal weather
       this._drawEffects(ctx);
-      this._drawAtmosphereOverlay(ctx, biome);
+      this._drawSeasonalWeather(ctx, skin);
 
       ctx.restore();
 
-      // 8. Full-screen Star Rail Finisher Cut-In, Phase Transition Banner & Impact Flash (outside camera shake)
+      // 8. Full-screen Star Rail Hero Ultimate Cut-In, Stage Intro Scroll, Phase Banner & Impact Flash
       this._drawStarRailCutIn(ctx);
+      this._drawStageIntroOverlay(ctx);
       this._drawPhaseBanner(ctx);
       this._drawScreenFlash(ctx);
+    }
+
+    _drawSkinBackdrop(ctx, skin) {
+      const W = this.logicalW;
+      const H = this.logicalH;
+      const bgImg = this.sprites[`skin_${skin.id}`] || this.sprites.skin_classic;
+
+      if (bgImg) {
+        const iw = bgImg.naturalWidth || bgImg.width;
+        const ih = bgImg.naturalHeight || bgImg.height;
+        const scale = Math.max(W / Math.max(1, iw), H / Math.max(1, ih)) * (1.03 + 0.012 * Math.sin(this.time * 0.25));
+        const dw = iw * scale;
+        const dh = ih * scale;
+        ctx.drawImage(bgImg, (W - dw) * 0.5, (H - dh) * 0.5, dw, dh);
+
+        // Soft top/bottom atmospheric gradient so the floating 2.5D board pops cleanly
+        const ov = ctx.createLinearGradient(0, 0, 0, H);
+        ov.addColorStop(0, 'rgba(10, 18, 24, 0.36)');
+        ov.addColorStop(0.24, 'rgba(10, 18, 24, 0.08)');
+        ov.addColorStop(0.75, 'rgba(10, 18, 24, 0.14)');
+        ov.addColorStop(1, 'rgba(8, 15, 20, 0.54)');
+        ctx.fillStyle = ov;
+        ctx.fillRect(0, 0, W, H);
+      } else {
+        const grad = ctx.createLinearGradient(0, 0, 0, H);
+        grad.addColorStop(0, skin.skyTop || '#162A30');
+        grad.addColorStop(0.55, skin.skyMid || '#1F3B42');
+        grad.addColorStop(1, skin.skyBot || '#112126');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, W, H);
+      }
+    }
+
+    _drawAutoChessBoard(ctx, st, skin) {
+      const N = BOARD_SIZE;
+      const pad = 0.22;
+      const skirt = this.cliffDepth;
+
+      const tl = this.project(-pad, -pad, 0);
+      const tr = this.project(N + pad, -pad, 0);
+      const br = this.project(N + pad, N + pad, 0);
+      const bl = this.project(-pad, N + pad, 0);
+
+      // 1. Soft ambient floating drop shadow beneath the carved chess table
+      ctx.save();
+      ctx.fillStyle = 'rgba(6, 12, 16, 0.44)';
+      ctx.beginPath();
+      ctx.moveTo(bl.x + 6, bl.y + skirt + 12);
+      ctx.lineTo(br.x - 6, br.y + skirt + 12);
+      ctx.lineTo(tr.x + 4, tr.y + skirt + 8);
+      ctx.lineTo(tl.x - 4, tl.y + skirt + 8);
+      ctx.closePath();
+      ctx.filter = 'blur(14px)';
+      ctx.fill();
+      ctx.restore();
+
+      // 2. Thick 3D carved jade/stone front apron & side bevels
+      const frontGrad = ctx.createLinearGradient(0, bl.y, 0, bl.y + skirt);
+      frontGrad.addColorStop(0, skin.boardSkirtLit || '#253A3F');
+      frontGrad.addColorStop(1, skin.boardSkirtDark || '#121E22');
+      ctx.fillStyle = frontGrad;
+      ctx.beginPath();
+      ctx.moveTo(bl.x, bl.y);
+      ctx.lineTo(br.x, br.y);
+      ctx.lineTo(br.x - 4, br.y + skirt);
+      ctx.lineTo(bl.x + 4, bl.y + skirt);
+      ctx.closePath();
+      ctx.fill();
+
+      // Side bevel thickness (left & right edges of the perspective table)
+      ctx.fillStyle = skin.boardSkirtDark || '#132024';
+      ctx.beginPath();
+      ctx.moveTo(tl.x, tl.y);
+      ctx.lineTo(bl.x, bl.y);
+      ctx.lineTo(bl.x + 4, bl.y + skirt);
+      ctx.lineTo(tl.x + 2, tl.y + skirt * 0.55);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.moveTo(tr.x, tr.y);
+      ctx.lineTo(br.x, br.y);
+      ctx.lineTo(br.x - 4, br.y + skirt);
+      ctx.lineTo(tr.x - 2, tr.y + skirt * 0.55);
+      ctx.closePath();
+      ctx.fill();
+
+      // 3. Carved Chessboard Outer Frame Deck with Antique Gold Filigree Rim
+      ctx.fillStyle = skin.boardFrameTop || '#2D4549';
+      ctx.beginPath();
+      ctx.moveTo(tl.x, tl.y);
+      ctx.lineTo(tr.x, tr.y);
+      ctx.lineTo(br.x, br.y);
+      ctx.lineTo(bl.x, bl.y);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = skin.boardFrameRim || '#E5C680';
+      ctx.lineWidth = 2.0;
+      ctx.stroke();
+
+      // Subtle gold base trim line along the front apron
+      ctx.strokeStyle = 'rgba(246, 224, 166, 0.52)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(bl.x + 6, bl.y + skirt * 0.45);
+      ctx.lineTo(br.x - 6, br.y + skirt * 0.45);
+      ctx.stroke();
+
+      // 4. Engraved Chinese Chess Coordinates (一..六 on top rim, 甲..己 on left rim)
+      const cols = ['一', '二', '三', '四', '五', '六'];
+      const rows = ['甲', '乙', '丙', '丁', '戊', '己'];
+      ctx.save();
+      ctx.fillStyle = 'rgba(246, 226, 174, 0.72)';
+      ctx.font = '700 9px "Songti SC", "Noto Serif SC", serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      for (let x = 0; x < N; x++) {
+        const pt = this.project(x + 0.5, -0.11, 0);
+        ctx.fillText(cols[x], pt.x, pt.y);
+      }
+      for (let y = 0; y < N; y++) {
+        const pt = this.project(-0.11, y + 0.5, 0);
+        ctx.fillText(rows[y], pt.x, pt.y);
+      }
+      ctx.restore();
+
+      // 5. Render 6x6 Sculpted Tiles (Back row y=0 -> Front row y=5)
+      const isIce = st.affix === 'ice_slide';
+      for (let y = 0; y < N; y++) {
+        for (let x = 0; x < N; x++) {
+          const tile = st.board[y][x];
+          if (tile === TILE.ABYSS) {
+            this._drawPerspectiveAbyssTile(ctx, st, x, y, skin);
+            continue;
+          }
+          const pts = this._traceDiamond(ctx, x, y, 1, 0, 0.025);
+          const pair = (x + y) % 2 === 0 ? skin.tileA : skin.tileB;
+          const grad = ctx.createLinearGradient(pts.top.x, pts.top.y, pts.bottom.x, pts.bottom.y);
+          grad.addColorStop(0, pair[0]);
+          grad.addColorStop(1, pair[1]);
+          ctx.fillStyle = grad;
+          ctx.fill();
+
+          // Refined gold-stone bevel hairline
+          ctx.strokeStyle = skin.tileGrid || 'rgba(176, 148, 92, 0.42)';
+          ctx.lineWidth = 1.0;
+          ctx.stroke();
+
+          // Crisp sunlit top edge
+          ctx.strokeStyle = 'rgba(255, 253, 246, 0.52)';
+          ctx.lineWidth = 0.85;
+          ctx.beginPath();
+          ctx.moveTo(pts.top.x, pts.top.y);
+          ctx.lineTo(pts.right.x, pts.right.y);
+          ctx.stroke();
+
+          // Ice-slide board affix frosted crystal glaze
+          if (isIce) {
+            ctx.fillStyle = 'rgba(138, 232, 255, 0.16)';
+            ctx.fill();
+            ctx.strokeStyle = 'rgba(190, 245, 255, 0.45)';
+            ctx.lineWidth = 0.9;
+            ctx.stroke();
+          }
+
+          // Thunder Eye affix glowing carved lightning array tile!
+          if (tile === TILE.THUNDER) {
+            const p = 0.55 + 0.45 * Math.sin(this.time * 6 + x + y);
+            const c = this.tileCenter(x, y, 0.5);
+            ctx.save();
+            ctx.fillStyle = `rgba(255, 222, 112, ${0.18 + p * 0.18})`;
+            this._traceDiamond(ctx, x, y, 1, 0.4, 0.08);
+            ctx.fill();
+            ctx.strokeStyle = `rgba(255, 224, 120, ${0.72 + p * 0.28})`;
+            ctx.lineWidth = 1.8;
+            ctx.stroke();
+            ctx.fillStyle = `rgba(255, 248, 200, ${0.8 + p * 0.2})`;
+            ctx.font = '800 13px "Noto Sans SC", sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('⚡', c.x, c.y);
+            ctx.restore();
+          }
+        }
+      }
+
+      // 6. Boss floor ceremonial inlaid golden sanctuary compass in center
+      if (st.isBossFloor) {
+        const c = this.project(N * 0.5, N * 0.5, 0.4);
+        ctx.save();
+        ctx.strokeStyle = 'rgba(232, 188, 92, 0.36)';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.ellipse(c.x, c.y, this.tw * 2.15, this.th * 1.9, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([7, 5]);
+        ctx.beginPath();
+        ctx.ellipse(c.x, c.y, this.tw * 1.45, this.th * 1.25, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    _drawPerspectiveAbyssTile(ctx, st, x, y, skin) {
+      const pts = this._traceDiamond(ctx, x, y, 1, 0, 0.03);
+      const pitDepth = Math.max(18, this.cliffDepth * 0.72);
+      ctx.save();
+      ctx.clip();
+
+      const cx = (pts.top.x + pts.bottom.x) * 0.5;
+      const cy = (pts.top.y + pts.bottom.y) * 0.5;
+      const grad = ctx.createRadialGradient(cx, cy + 6, 3, cx, cy + 6, this.tw * 1.25);
+      grad.addColorStop(0, skin.abyssMid || '#1D4D54');
+      grad.addColorStop(1, skin.abyssDeep || '#0D2529');
+      ctx.fillStyle = grad;
+      ctx.fillRect(pts.left.x - 6, pts.top.y - 6, pts.bottom.x - pts.left.x + 24, pts.bottom.y - pts.top.y + 18);
+
+      // Recessed upper stone cliff wall inside chasm
+      const wallGrad = ctx.createLinearGradient(0, pts.top.y, 0, pts.top.y + pitDepth);
+      wallGrad.addColorStop(0, skin.boardSkirtLit || '#2B3E42');
+      wallGrad.addColorStop(1, skin.abyssDeep || '#0D2529');
+      ctx.fillStyle = wallGrad;
+      ctx.beginPath();
+      ctx.moveTo(pts.top.x, pts.top.y);
+      ctx.lineTo(pts.right.x, pts.right.y);
+      ctx.lineTo(pts.right.x, pts.right.y + pitDepth * 0.55);
+      ctx.lineTo(pts.top.x, pts.top.y + pitDepth * 0.55);
+      ctx.closePath();
+      ctx.fill();
+
+      // Living shimmering abyss water ripple
+      const phase = (this.time * 0.55 + x * 0.37 + y * 0.23) % 1;
+      ctx.strokeStyle = skin.abyssGlow || 'rgba(130, 245, 220, 0.4)';
+      ctx.globalAlpha = 1 - phase;
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy + 4, this.tw * (0.16 + phase * 0.58), this.th * (0.14 + phase * 0.48), 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+
+      // Render tumbling enemies clipped cleanly inside this chasm
+      for (const e of st.enemies) {
+        const vis = this.unitVisuals.get(e.id);
+        if (vis && vis.falling && Math.round(vis.toX) === x && Math.round(vis.toY) === y) {
+          this._drawCharacterSprite(ctx, e, vis, false);
+        }
+      }
+      ctx.restore();
+
+      ctx.strokeStyle = skin.boardFrameRim || 'rgba(229, 198, 128, 0.55)';
+      ctx.lineWidth = 1.25;
+      this._traceDiamond(ctx, x, y, 1, 0, 0.03);
+      ctx.stroke();
     }
 
     _traceDiamond(ctx, gx, gy, size = 1, z = 0, inset = 0) {
@@ -2146,12 +2633,12 @@
         }
       }
 
-      // 2. Ecological stone lantern pillars ("石柱")
+      // 2. Ecological stone lantern pillars ("石柱") — row-sorted back-to-front (y) for Auto-Chess perspective!
       for (let y = 0; y < BOARD_SIZE; y++) {
         for (let x = 0; x < BOARD_SIZE; x++) {
           if (st.board[y][x] === TILE.PILLAR) {
             queue.push({
-              depth: x + y + 0.02,
+              depth: y + 0.02,
               draw: () => this._drawStoneLanternPillar(ctx, x, y),
             });
           }
@@ -2163,7 +2650,7 @@
         const avis = this.unitVisuals.get(ally.id);
         if (!avis || avis.falling || ally.hp <= 0) continue;
         queue.push({
-          depth: avis.x + avis.y + 0.055,
+          depth: avis.y + 0.055,
           draw: () => this._drawCharacterSprite(ctx, ally, avis, false),
         });
       }
@@ -2172,7 +2659,7 @@
         const vis = this.unitVisuals.get(enemy.id);
         if (!vis || vis.falling || enemy.hp <= 0) continue;
         queue.push({
-          depth: vis.x + vis.y + 0.05,
+          depth: vis.y + 0.05,
           draw: () => this._drawCharacterSprite(ctx, enemy, vis, false),
         });
       }
@@ -2182,7 +2669,7 @@
         const pvis = this.unitVisuals.get('player');
         if (pvis) {
           queue.push({
-            depth: pvis.x + pvis.y + 0.06,
+            depth: pvis.y + 0.06,
             draw: () => this._drawCharacterSprite(ctx, st.player, pvis, false),
           });
         }
@@ -2194,7 +2681,7 @@
         if (act.type === 'move' || act.type === 'dash') {
           const pvis = this.unitVisuals.get('player');
           queue.push({
-            depth: act.x + act.y + 0.04,
+            depth: act.y + 0.04,
             draw: () =>
               this._drawCharacterSprite(
                 ctx,
@@ -2434,9 +2921,10 @@
       const ground = this.tileCenter(gx, gy, 0.6);
       const foot = this.tileCenter(gx, gy, zPos);
 
-      const spriteKey = isPlayer ? 'hero' : isAlly ? (unit.sprite || 'striker') : unit.type;
-      const img = vis.hitFlash > 0.35 && this.whiteSprites[spriteKey] ? this.whiteSprites[spriteKey] : this.sprites[spriteKey];
-      const baseScale = vis.scale || 1;
+      const heroSpec = E.getHeroSpec(this.displayState || this.state);
+      const spriteKey = isPlayer ? (heroSpec.sprite || 'hero') : isAlly ? (unit.sprite || 'striker') : unit.type;
+      const img = vis.hitFlash > 0.35 && this.whiteSprites[spriteKey] ? this.whiteSprites[spriteKey] : this.sprites[spriteKey] || this.sprites.hero;
+      const baseScale = (vis.scale || 1) * this._depthScale(gy + 0.5) * 1.18;
       const targetH = this.tw * getSpriteHeightRatio(unit) * baseScale;
 
       // Subtle living idle breathing wave + squash-and-stretch impact deformation + hitstop micro-jitter
@@ -2914,6 +3402,93 @@
       }
     }
 
+    _drawStageIntroOverlay(ctx) {
+      const si = this.stageIntro;
+      if (!si) return;
+      const t = Math.min(1, si.life / si.maxLife);
+      const enter = easeOutCubic(Math.min(1, t / 0.2));
+      const exit = t > 0.72 ? 1 - easeOutCubic((t - 0.72) / 0.28) : 1;
+      const alpha = enter * exit;
+      const W = this.logicalW;
+      const cy = this.logicalH * 0.44;
+      const h = si.isBoss ? 104 : 84;
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      const bg = ctx.createLinearGradient(0, cy - h * 0.5, 0, cy + h * 0.5);
+      bg.addColorStop(0, 'rgba(10, 18, 24, 0.92)');
+      bg.addColorStop(0.5, si.isBoss ? 'rgba(54, 16, 18, 0.94)' : 'rgba(18, 36, 42, 0.94)');
+      bg.addColorStop(1, 'rgba(10, 18, 24, 0.92)');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, cy - h * 0.5, W, h);
+
+      ctx.fillStyle = si.accent;
+      ctx.fillRect(0, cy - h * 0.5, W, 2);
+      ctx.fillRect(0, cy + h * 0.5 - 2, W, 2);
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = '700 10px Consolas, monospace';
+      ctx.fillStyle = si.accent;
+      ctx.fillText(`✦  ${si.tag}  ✦`, W * 0.5, cy - 24);
+
+      ctx.font = `900 ${si.isBoss ? 25 : 22}px "Songti SC", "Noto Serif SC", Georgia, serif`;
+      ctx.fillStyle = '#FFFDF5';
+      ctx.fillText(si.title, W * 0.5, cy + 2);
+
+      ctx.font = '600 11.5px "PingFang SC", "Microsoft YaHei", sans-serif';
+      ctx.fillStyle = 'rgba(242, 236, 222, 0.88)';
+      ctx.fillText(si.subtitle, W * 0.5, cy + 26);
+      ctx.restore();
+    }
+
+    _drawSeasonalWeather(ctx, skin) {
+      const W = this.logicalW;
+      const H = this.logicalH;
+      const mode = skin.particleMode || 'motes';
+      const colors = skin.particleColors || ['#F8DC88', '#8DFFE1', '#FFF6D6'];
+
+      ctx.save();
+      for (let i = 0; i < this.ambientLeaves.length; i++) {
+        const leaf = this.ambientLeaves[i];
+        const col = colors[i % colors.length];
+        if (mode === 'rain') {
+          ctx.strokeStyle = col;
+          ctx.globalAlpha = 0.45;
+          ctx.lineWidth = 1.1;
+          ctx.beginPath();
+          ctx.moveTo(leaf.x, leaf.y);
+          ctx.lineTo(leaf.x - 5, leaf.y + 18);
+          ctx.stroke();
+        } else if (mode === 'snow') {
+          ctx.fillStyle = col;
+          ctx.globalAlpha = 0.78;
+          ctx.beginPath();
+          ctx.arc(leaf.x, leaf.y, leaf.size * 0.65, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (mode === 'motes') {
+          const glow = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(this.time * 3 + leaf.phase));
+          ctx.fillStyle = col;
+          ctx.globalAlpha = glow * 0.72;
+          ctx.beginPath();
+          ctx.arc(leaf.x, leaf.y, leaf.size * 0.45, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          // Sakura petals (spring) or crimson maple leaves (autumn)
+          ctx.save();
+          ctx.translate(leaf.x, leaf.y);
+          ctx.rotate(leaf.phase * 0.7 + leaf.spin);
+          ctx.fillStyle = col;
+          ctx.globalAlpha = 0.78;
+          ctx.beginPath();
+          ctx.ellipse(0, 0, leaf.size * 1.15, leaf.size * 0.52, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+      }
+      ctx.restore();
+    }
+
     _drawPhaseBanner(ctx) {
       const b = this.phaseBanner;
       if (!b) return;
@@ -3028,22 +3603,42 @@
         ctx.rect(-W * 0.75, -bandH * 0.5 + 3, W * 1.5, bandH - 6);
         ctx.clip();
 
-        const heroImg = this.sprites.hero;
-        if (heroImg) {
-          const glide = (bt - 0.5) * 44;
-          const imgH = bandH * 2.25;
-          const aspect = (heroImg.naturalWidth || heroImg.width) / Math.max(1, heroImg.naturalHeight || heroImg.height);
-          const imgW = imgH * aspect;
-          // Golden silhouette rim behind hero
-          const whiteHero = this.whiteSprites.hero;
-          if (whiteHero) {
-            ctx.save();
-            ctx.globalAlpha = 0.45 * bAlpha;
-            ctx.globalCompositeOperation = 'lighter';
-            ctx.drawImage(whiteHero, -W * 0.34 - imgW * 0.5 + glide + 5, -bandH * 0.62, imgW, imgH);
-            ctx.restore();
+        const ultImg = c.ultKey ? this.sprites[c.ultKey] : null;
+        if (ultImg && c.isUltimate) {
+          // Full-bleed Google Flow 2K Ultimate Splash Art inside dramatic expanded Star Rail ribbon!
+          const uw = ultImg.naturalWidth || ultImg.width;
+          const uh = ultImg.naturalHeight || ultImg.height;
+          const sc = Math.max((W * 1.35) / Math.max(1, uw), (bandH * 1.45) / Math.max(1, uh));
+          const dw = uw * sc;
+          const dh = uh * sc;
+          const panX = (bt - 0.5) * 32;
+          ctx.save();
+          ctx.globalAlpha = 0.92 * bAlpha;
+          ctx.drawImage(ultImg, -dw * 0.5 + panX, -dh * 0.42, dw, dh);
+          const shade = ctx.createLinearGradient(-W * 0.5, 0, W * 0.5, 0);
+          shade.addColorStop(0, 'rgba(8, 16, 22, 0.2)');
+          shade.addColorStop(0.55, 'rgba(8, 16, 22, 0.52)');
+          shade.addColorStop(1, 'rgba(8, 16, 22, 0.82)');
+          ctx.fillStyle = shade;
+          ctx.fillRect(-W * 0.75, -bandH * 0.5, W * 1.5, bandH);
+          ctx.restore();
+        } else {
+          const heroImg = this.sprites[c.heroSpriteKey || 'hero'] || this.sprites.hero;
+          if (heroImg) {
+            const glide = (bt - 0.5) * 44;
+            const imgH = bandH * 2.25;
+            const aspect = (heroImg.naturalWidth || heroImg.width) / Math.max(1, heroImg.naturalHeight || heroImg.height);
+            const imgW = imgH * aspect;
+            const whiteHero = this.whiteSprites[c.heroSpriteKey || 'hero'] || this.whiteSprites.hero;
+            if (whiteHero) {
+              ctx.save();
+              ctx.globalAlpha = 0.45 * bAlpha;
+              ctx.globalCompositeOperation = 'lighter';
+              ctx.drawImage(whiteHero, -W * 0.34 - imgW * 0.5 + glide + 5, -bandH * 0.62, imgW, imgH);
+              ctx.restore();
+            }
+            ctx.drawImage(heroImg, -W * 0.34 - imgW * 0.5 + glide, -bandH * 0.62, imgW, imgH);
           }
-          ctx.drawImage(heroImg, -W * 0.34 - imgW * 0.5 + glide, -bandH * 0.62, imgW, imgH);
         }
 
         // Calligraphic Ultimate Title sliding from right
@@ -3239,6 +3834,49 @@
         ctx.lineWidth = Math.max(1, (1 - t) * (r.lineWidth || 4.5));
         ctx.beginPath();
         ctx.ellipse(r.x, r.y, radX, radY, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // 1.5 Energy tethers (Frost Guqin pull strings & Star Swap portal beams) + Sky Lightning bolts
+      for (const te of this.tethers) {
+        const t = te.life / te.maxLife;
+        const alpha = 1 - t;
+        const mx = (te.x1 + te.x2) * 0.5;
+        const my = (te.y1 + te.y2) * 0.5 - 24 * Math.sin(t * Math.PI);
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.globalAlpha = alpha;
+        ctx.strokeStyle = te.color;
+        ctx.lineWidth = 5 * (1 - t * 0.5);
+        ctx.beginPath();
+        ctx.moveTo(te.x1, te.y1);
+        ctx.quadraticCurveTo(mx, my, te.x2, te.y2);
+        ctx.stroke();
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = 1.8 * (1 - t * 0.5);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      for (const lb of this.lightningBolts) {
+        const t = lb.life / lb.maxLife;
+        const alpha = 1 - easeOutCubic(t);
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.globalAlpha = alpha;
+        ctx.strokeStyle = lb.color;
+        ctx.lineWidth = 7 * (1 - t * 0.5);
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        lb.segs.forEach((pt, idx) => {
+          if (idx === 0) ctx.moveTo(pt.x, pt.y);
+          else ctx.lineTo(pt.x, pt.y);
+        });
+        ctx.stroke();
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = 2.5 * (1 - t * 0.5);
         ctx.stroke();
         ctx.restore();
       }
