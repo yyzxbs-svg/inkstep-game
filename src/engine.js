@@ -1,0 +1,1931 @@
+// 《寸步 · 墨阵》(INKSTEP) — Pure deterministic tactical game engine
+(function (root, factory) {
+  const constants =
+    typeof module !== 'undefined' && module.exports
+      ? require('./constants.js')
+      : root.InkstepConstants;
+  const api = factory(constants);
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = api;
+  }
+  if (typeof root !== 'undefined') {
+    root.InkstepEngine = api;
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (C) {
+  const {
+    BOARD_SIZE,
+    CAMPAIGN_FLOORS,
+    TILE,
+    DIRS,
+    DIAG_DIRS,
+    PATHS,
+    ENEMY_TYPES,
+    ALLY_TYPES,
+    RELICS,
+    FLOOR_PRESETS,
+    PUZZLES,
+    SKILLS,
+  } = C;
+
+  // Deterministic PRNG (Mulberry32)
+  function createRng(seed) {
+    let a = (seed >>> 0) || 1;
+    return function next() {
+      a |= 0;
+      a = (a + 0x6d2b79f5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function inBounds(x, y) {
+    return x >= 0 && x < BOARD_SIZE && y >= 0 && y < BOARD_SIZE;
+  }
+
+  function manhattan(ax, ay, bx, by) {
+    return Math.abs(ax - bx) + Math.abs(ay - by);
+  }
+
+  function cloneState(state) {
+    return JSON.parse(JSON.stringify(state));
+  }
+
+  function hasRelic(state, relicId) {
+    return state.relics.includes(relicId);
+  }
+
+  function getActiveSynergies(state) {
+    const counts = { destruction: 0, hunt: 0, preservation: 0 };
+    for (const id of state.relics || []) {
+      const r = RELICS.find((x) => x.id === id);
+      if (r && counts[r.path] !== undefined) counts[r.path] += 1;
+    }
+    return {
+      counts,
+      destruction: counts.destruction >= (PATHS.destruction ? PATHS.destruction.threshold : 2),
+      hunt: counts.hunt >= (PATHS.hunt ? PATHS.hunt.threshold : 2),
+      preservation: counts.preservation >= (PATHS.preservation ? PATHS.preservation.threshold : 2),
+    };
+  }
+
+  function getSlamDamage(state) {
+    return hasRelic(state, 'shatter') ? 2 : 1;
+  }
+
+  function getPushDistance(state) {
+    return hasRelic(state, 'heavy_palm') ? 2 : 1;
+  }
+
+  function getDashMaxCooldown(state) {
+    return Math.max(1, SKILLS.dash.baseCooldown - (hasRelic(state, 'shadow_step') ? 1 : 0));
+  }
+
+  function getPulseMaxCooldown() {
+    return SKILLS.pulse.baseCooldown;
+  }
+
+  function getLivingEnemies(state) {
+    return state.enemies.filter((e) => e.hp > 0);
+  }
+
+  function getLivingAllies(state) {
+    return (state.allies || []).filter((a) => a.hp > 0);
+  }
+
+  function getUnitAt(state, x, y) {
+    if (state.player.hp > 0 && state.player.x === x && state.player.y === y) {
+      return state.player;
+    }
+    const ally = (state.allies || []).find((a) => a.hp > 0 && a.x === x && a.y === y);
+    if (ally) return ally;
+    return state.enemies.find((e) => e.hp > 0 && e.x === x && e.y === y) || null;
+  }
+
+  function getEnemyById(state, id) {
+    return state.enemies.find((e) => e.id === id) || null;
+  }
+
+  function isWalkableFloor(board, x, y) {
+    return inBounds(x, y) && board[y][x] === TILE.FLOOR;
+  }
+
+  // Verify all FLOOR tiles are connected via orthogonal steps
+  function areAllFloorsConnected(board) {
+    let start = null;
+    let totalFloor = 0;
+    for (let y = 0; y < BOARD_SIZE; y++) {
+      for (let x = 0; x < BOARD_SIZE; x++) {
+        if (board[y][x] === TILE.FLOOR) {
+          totalFloor++;
+          if (!start) start = { x, y };
+        }
+      }
+    }
+    if (!start) return false;
+    const visited = new Set([`${start.x},${start.y}`]);
+    const queue = [start];
+    while (queue.length > 0) {
+      const cur = queue.shift();
+      for (const d of DIRS) {
+        const nx = cur.x + d.dx;
+        const ny = cur.y + d.dy;
+        const key = `${nx},${ny}`;
+        if (isWalkableFloor(board, nx, ny) && !visited.has(key)) {
+          visited.add(key);
+          queue.push({ x: nx, y: ny });
+        }
+      }
+    }
+    return visited.size === totalFloor;
+  }
+
+  // Check clear line of sight (no PILLAR strictly between a and b)
+  function hasClearLine(board, ax, ay, bx, by) {
+    if (ax !== bx && ay !== by) return false;
+    const dx = Math.sign(bx - ax);
+    const dy = Math.sign(by - ay);
+    let cx = ax + dx;
+    let cy = ay + dy;
+    while (cx !== bx || cy !== by) {
+      if (!inBounds(cx, cy) || board[cy][cx] === TILE.PILLAR) return false;
+      cx += dx;
+      cy += dy;
+    }
+    return true;
+  }
+
+  // Check if another unit blocks line of sight strictly between a and b
+  function isLineClearOfUnits(state, ax, ay, bx, by) {
+    if (ax !== bx && ay !== by) return false;
+    const dx = Math.sign(bx - ax);
+    const dy = Math.sign(by - ay);
+    let cx = ax + dx;
+    let cy = ay + dy;
+    while (cx !== bx || cy !== by) {
+      if (getUnitAt(state, cx, cy)) return false;
+      cx += dx;
+      cy += dy;
+    }
+    return true;
+  }
+
+  // Compute the current tiles an enemy's locked attack will strike (dynamically follows enemy position!)
+  function getAttackImpact(state, enemy) {
+    if (!enemy || enemy.hp <= 0 || !enemy.intent || enemy.intent.type !== 'attack') {
+      return { tiles: [], hitUnitIds: [] };
+    }
+    const { pattern, dx, dy } = enemy.intent;
+    const tiles = [];
+    const hitUnitIds = [];
+
+    if (pattern === 'melee' || pattern === 'cleave') {
+      const tx = enemy.x + dx;
+      const ty = enemy.y + dy;
+      if (inBounds(tx, ty) && state.board[ty][tx] !== TILE.PILLAR) {
+        tiles.push({ x: tx, y: ty, pushDx: pattern === 'cleave' ? dx : 0, pushDy: pattern === 'cleave' ? dy : 0 });
+        const u = getUnitAt(state, tx, ty);
+        if (u && u.id !== enemy.id) hitUnitIds.push(u.id);
+      }
+    } else if (pattern === 'ray') {
+      let cx = enemy.x + dx;
+      let cy = enemy.y + dy;
+      while (inBounds(cx, cy) && state.board[cy][cx] !== TILE.PILLAR) {
+        tiles.push({ x: cx, y: cy, pushDx: 0, pushDy: 0 });
+        const u = getUnitAt(state, cx, cy);
+        if (u && u.id !== enemy.id) {
+          hitUnitIds.push(u.id);
+          break; // Arrow stops at the first unit it hits
+        }
+        cx += dx;
+        cy += dy;
+      }
+    } else if (pattern === 'detonate') {
+      for (const d of DIRS) {
+        const tx = enemy.x + d.dx;
+        const ty = enemy.y + d.dy;
+        if (inBounds(tx, ty) && state.board[ty][tx] !== TILE.PILLAR) {
+          tiles.push({ x: tx, y: ty, pushDx: d.dx, pushDy: d.dy });
+          const u = getUnitAt(state, tx, ty);
+          if (u && u.id !== enemy.id) hitUnitIds.push(u.id);
+        }
+      }
+    } else if (pattern === 'boss_surge') {
+      let cx = enemy.x + dx;
+      let cy = enemy.y + dy;
+      for (let step = 0; step < 3; step++) {
+        if (!inBounds(cx, cy) || state.board[cy][cx] === TILE.PILLAR) break;
+        tiles.push({ x: cx, y: cy, pushDx: dx, pushDy: dy });
+        const u = getUnitAt(state, cx, cy);
+        if (u && u.id !== enemy.id) hitUnitIds.push(u.id);
+        cx += dx;
+        cy += dy;
+      }
+    } else if (pattern === 'boss_diag') {
+      for (const d of DIAG_DIRS) {
+        const tx = enemy.x + d.dx;
+        const ty = enemy.y + d.dy;
+        if (inBounds(tx, ty) && state.board[ty][tx] !== TILE.PILLAR) {
+          // Push orthogonally outward along dominant axis toward edge
+          tiles.push({ x: tx, y: ty, pushDx: d.dx, pushDy: 0 });
+          const u = getUnitAt(state, tx, ty);
+          if (u && u.id !== enemy.id) hitUnitIds.push(u.id);
+        }
+      }
+    }
+
+    return { tiles, hitUnitIds };
+  }
+
+  // Shortest-path first step from (sx, sy) toward target (tx, ty)
+  function findBfsNextStep(state, enemy, targetCheckFn, preferDistFn) {
+    const startKey = `${enemy.x},${enemy.y}`;
+    const queue = [{ x: enemy.x, y: enemy.y, firstStep: null, dist: 0 }];
+    const visited = new Set([startKey]);
+    let bestCandidate = null;
+
+    while (queue.length > 0) {
+      const cur = queue.shift();
+      if (cur.dist > 0 && targetCheckFn(cur.x, cur.y)) {
+        return cur.firstStep;
+      }
+      // Track best fallback tile (closest to player)
+      if (cur.dist === 1) {
+        const score = preferDistFn(cur.x, cur.y);
+        if (!bestCandidate || score < bestCandidate.score) {
+          bestCandidate = { x: cur.x, y: cur.y, score };
+        }
+      }
+
+      for (const d of DIRS) {
+        const nx = cur.x + d.dx;
+        const ny = cur.y + d.dy;
+        const key = `${nx},${ny}`;
+        if (!isWalkableFloor(state.board, nx, ny) || visited.has(key)) continue;
+        const occ = getUnitAt(state, nx, ny);
+        // Allow considering player tile as goal adjacency, but never walk onto any occupied tile
+        if (occ && occ.id !== enemy.id) continue;
+        visited.add(key);
+        queue.push({
+          x: nx,
+          y: ny,
+          firstStep: cur.firstStep || { x: nx, y: ny },
+          dist: cur.dist + 1,
+        });
+      }
+    }
+
+    return bestCandidate ? { x: bestCandidate.x, y: bestCandidate.y } : null;
+  }
+
+  // Always compute an actual movement step for an enemy (never returns 'attack' — used for pursuit & move resolution)
+  function computeEnemyMoveStep(state, enemy) {
+    const p = state.player;
+    if (enemy.type === 'archer') {
+      const step = findBfsNextStep(
+        state,
+        enemy,
+        (x, y) =>
+          (x === p.x || y === p.y) &&
+          manhattan(x, y, p.x, p.y) >= 2 &&
+          hasClearLine(state.board, x, y, p.x, p.y),
+        (x, y) => {
+          const d = manhattan(x, y, p.x, p.y);
+          const aligned = x === p.x || y === p.y ? 0 : 2;
+          return aligned + Math.abs(d - 3);
+        }
+      );
+      return step;
+    }
+
+    return findBfsNextStep(
+      state,
+      enemy,
+      (x, y) => manhattan(x, y, p.x, p.y) === 1,
+      (x, y) => manhattan(x, y, p.x, p.y)
+    );
+  }
+
+  function computeSingleEnemyIntent(state, enemy) {
+    const p = state.player;
+    const dist = manhattan(enemy.x, enemy.y, p.x, p.y);
+    const dx = Math.sign(p.x - enemy.x);
+    const dy = Math.sign(p.y - enemy.y);
+
+    if (enemy.type === 'striker') {
+      if (dist === 1) {
+        return { type: 'attack', pattern: 'melee', dx, dy, damage: ENEMY_TYPES.striker.damage };
+      }
+    } else if (enemy.type === 'brute') {
+      if (dist === 1) {
+        return { type: 'attack', pattern: 'cleave', dx, dy, damage: ENEMY_TYPES.brute.damage, push: 1 };
+      }
+    } else if (enemy.type === 'cinder') {
+      if (dist === 1) {
+        return { type: 'attack', pattern: 'detonate', dx: 0, dy: 0, damage: ENEMY_TYPES.cinder.damage, push: 1 };
+      }
+    } else if (enemy.type === 'archer') {
+      if (
+        (enemy.x === p.x || enemy.y === p.y) &&
+        hasClearLine(state.board, enemy.x, enemy.y, p.x, p.y) &&
+        isLineClearOfUnits(state, enemy.x, enemy.y, p.x, p.y)
+      ) {
+        return { type: 'attack', pattern: 'ray', dx, dy, damage: ENEMY_TYPES.archer.damage };
+      }
+      const step = computeEnemyMoveStep(state, enemy);
+      return step
+        ? { type: 'move', toX: step.x, toY: step.y, steps: 1 }
+        : { type: 'wait' };
+    } else if (enemy.type === 'boss') {
+      if (
+        (enemy.x === p.x || enemy.y === p.y) &&
+        dist <= 3 &&
+        hasClearLine(state.board, enemy.x, enemy.y, p.x, p.y)
+      ) {
+        return { type: 'attack', pattern: 'boss_surge', dx, dy, damage: ENEMY_TYPES.boss.damage, push: 1 };
+      }
+      if (Math.abs(enemy.x - p.x) === 1 && Math.abs(enemy.y - p.y) === 1) {
+        return { type: 'attack', pattern: 'boss_diag', dx: 0, dy: 0, damage: ENEMY_TYPES.boss.damage, push: 1 };
+      }
+    }
+
+    const step = computeEnemyMoveStep(state, enemy);
+    const rushSteps = enemy.type === 'striker' && dist >= 3 ? 2 : 1;
+    return step
+      ? { type: 'move', toX: step.x, toY: step.y, steps: rushSteps }
+      : { type: 'wait' };
+  }
+
+  function refreshEnemyIntents(state) {
+    const alive = getLivingEnemies(state);
+    alive.forEach((enemy, idx) => {
+      enemy.order = idx + 1;
+      enemy.intent = computeSingleEnemyIntent(state, enemy);
+    });
+  }
+
+  function getFloorConfig(floor) {
+    if (floor <= FLOOR_PRESETS.length) {
+      return FLOOR_PRESETS[floor - 1];
+    }
+    // Endless mode scaling (Floor 8+)
+    const extra = floor - FLOOR_PRESETS.length;
+    const isBossFloor = floor % 4 === 0;
+    const enemies = isBossFloor ? ['boss'] : [];
+    const pool = ['striker', 'archer', 'brute', 'cinder'];
+    const count = Math.min(6, (isBossFloor ? 3 : 4) + Math.floor(extra / 2));
+    for (let i = enemies.length; i < count; i++) {
+      enemies.push(pool[(floor * 3 + i * 5) % pool.length]);
+    }
+    return {
+      floor,
+      title: isBossFloor ? `无尽墨王 · 第${floor}阵` : `无尽墨阵 · 第${floor}阵`,
+      subtitle: '棋局无涯，寸步争先',
+      pillars: 2,
+      abyss: Math.min(4, 2 + (floor % 2)),
+      enemies,
+      isBossFloor,
+    };
+  }
+
+  // Generate a balanced, connected, guaranteed-fair floor layout
+  function generateFloorState(baseState, floor, seed) {
+    const config = getFloorConfig(floor);
+    const rng = createRng(seed + floor * 7919);
+
+    for (let attempt = 0; attempt < 80; attempt++) {
+      const board = Array.from({ length: BOARD_SIZE }, () => Array(BOARD_SIZE).fill(TILE.FLOOR));
+
+      // Place player near lower-center so the tactical vista opens cleanly upward
+      const px = config.isBossFloor ? 2 : 2 + Math.floor(rng() * 2);
+      const py = config.isBossFloor ? 4 : 3 + Math.floor(rng() * 2);
+
+      // Candidate tiles for terrain features
+      const terrainCandidates = [];
+      for (let y = 0; y < BOARD_SIZE; y++) {
+        for (let x = 0; x < BOARD_SIZE; x++) {
+          if (x === px && y === py) continue;
+          if (config.isBossFloor && x === 2 && y === 1) continue; // reserve boss throne
+          terrainCandidates.push({ x, y });
+        }
+      }
+
+      // Shuffle candidates deterministically
+      for (let i = terrainCandidates.length - 1; i > 0; i--) {
+        const j = Math.floor(rng() * (i + 1));
+        [terrainCandidates[i], terrainCandidates[j]] = [terrainCandidates[j], terrainCandidates[i]];
+      }
+
+      // Place pillars (prefer interior tiles for interesting wall-slams & cover)
+      let pillarsPlaced = 0;
+      for (const c of terrainCandidates) {
+        if (pillarsPlaced >= config.pillars) break;
+        if (c.x >= 1 && c.x <= 4 && c.y >= 1 && c.y <= 4 && manhattan(c.x, c.y, px, py) >= 2) {
+          board[c.y][c.x] = TILE.PILLAR;
+          if (areAllFloorsConnected(board)) {
+            pillarsPlaced++;
+          } else {
+            board[c.y][c.x] = TILE.FLOOR;
+          }
+        }
+      }
+
+      // Place abyss chasms (great near flanks or tactical pockets, never boxing player in)
+      let abyssPlaced = 0;
+      for (const c of terrainCandidates) {
+        if (abyssPlaced >= config.abyss) break;
+        if (board[c.y][c.x] !== TILE.FLOOR) continue;
+        if (manhattan(c.x, c.y, px, py) < 2) continue;
+        board[c.y][c.x] = TILE.ABYSS;
+        if (areAllFloorsConnected(board)) {
+          abyssPlaced++;
+        } else {
+          board[c.y][c.x] = TILE.FLOOR;
+        }
+      }
+
+      // Ensure player has at least 3 walkable adjacent floor tiles on spawn
+      const playerExits = DIRS.filter((d) => isWalkableFloor(board, px + d.dx, py + d.dy)).length;
+      if (playerExits < 3) continue;
+
+      // Spawn enemies at fair distance (>= 2 Manhattan; Archers not lined up in instant checkmate)
+      const occupied = new Set([`${px},${py}`]);
+      const enemies = [];
+      let spawnOk = true;
+
+      const floorTiles = [];
+      for (let y = 0; y < BOARD_SIZE; y++) {
+        for (let x = 0; x < BOARD_SIZE; x++) {
+          if (board[y][x] === TILE.FLOOR && !occupied.has(`${x},${y}`)) {
+            floorTiles.push({ x, y });
+          }
+        }
+      }
+      for (let i = floorTiles.length - 1; i > 0; i--) {
+        const j = Math.floor(rng() * (i + 1));
+        [floorTiles[i], floorTiles[j]] = [floorTiles[j], floorTiles[i]];
+      }
+
+      for (let idx = 0; idx < config.enemies.length; idx++) {
+        const type = config.enemies[idx];
+        const spec = ENEMY_TYPES[type];
+        let spot = null;
+
+        if (type === 'boss' && board[1][2] === TILE.FLOOR && !occupied.has('2,1')) {
+          spot = { x: 2, y: 1 };
+        } else {
+          spot = floorTiles.find((t) => {
+            if (occupied.has(`${t.x},${t.y}`)) return false;
+            const d = manhattan(t.x, t.y, px, py);
+            if (d < 2) return false;
+            if (type === 'archer' && d < 3) return false;
+            // Prefer enemies spawning in upper/flank zones on Turn 1
+            return true;
+          });
+        }
+
+        if (!spot) {
+          spawnOk = false;
+          break;
+        }
+        occupied.add(`${spot.x},${spot.y}`);
+        enemies.push({
+          id: `e_${floor}_${idx + 1}`,
+          type,
+          name: spec.name,
+          glyph: spec.glyph,
+          x: spot.x,
+          y: spot.y,
+          hp: spec.maxHp,
+          maxHp: spec.maxHp,
+          heavy: Boolean(spec.heavy),
+          order: idx + 1,
+          intent: null,
+        });
+      }
+
+      if (!spawnOk) continue;
+
+      const nextState = cloneState(baseState);
+      nextState.floor = floor;
+      nextState.floorTitle = config.title;
+      nextState.floorSubtitle = config.subtitle;
+      nextState.isBossFloor = Boolean(config.isBossFloor);
+      nextState.board = board;
+      nextState.enemies = enemies;
+      nextState.turn = 1;
+      nextState.phase = 'player';
+      nextState.undoLeft = 1;
+      nextState.undoSnapshot = null;
+      nextState.pendingRelics = [];
+      nextState.player.x = px;
+      nextState.player.y = py;
+      nextState.player.shield = hasRelic(nextState, 'first_strike') ? 1 : 0;
+      if (hasRelic(nextState, 'first_strike')) {
+        nextState.player.momentum = Math.min(3, Math.max(1, nextState.player.momentum || 0));
+        nextState.player.cooldowns.dash = 0;
+        nextState.player.cooldowns.pulse = 0;
+      } else {
+        // Light reset between floors so player never starts completely dry
+        nextState.player.cooldowns.dash = Math.min(nextState.player.cooldowns.dash, 1);
+        nextState.player.cooldowns.pulse = Math.min(nextState.player.cooldowns.pulse, 1);
+      }
+      nextState.tookDamageLastTurn = false;
+      nextState.rerollCost = 18;
+      if (getActiveSynergies(nextState).preservation) {
+        nextState.player.shield = Math.max(nextState.player.shield, 1);
+      }
+      // Redeploy surviving auto-chess allies cleanly near the player!
+      repositionAlliesNearPlayer(nextState);
+
+      refreshEnemyIntents(nextState);
+
+      // Fairness check: ensure player is NOT starting under unavoidable damage on Turn 1
+      const validActions = getValidPlayerActions(nextState);
+      const safeMoves = validActions.filter((act) => {
+        if (act.type !== 'move' && act.type !== 'guard') return false;
+        const sim = simulatePlayerAction(nextState, act);
+        return sim.damageTakenByPlayer === 0;
+      });
+
+      if (safeMoves.length >= 2) {
+        return nextState;
+      }
+    }
+
+    // Deterministic guaranteed fallback arena if RNG somehow misses
+    const fallbackBoard = Array.from({ length: BOARD_SIZE }, () => Array(BOARD_SIZE).fill(TILE.FLOOR));
+    fallbackBoard[2][1] = TILE.PILLAR;
+    fallbackBoard[1][4] = TILE.ABYSS;
+    const nextState = cloneState(baseState);
+    nextState.floor = floor;
+    nextState.floorTitle = config.title;
+    nextState.floorSubtitle = config.subtitle;
+    nextState.isBossFloor = Boolean(config.isBossFloor);
+    nextState.board = fallbackBoard;
+    nextState.player.x = 2;
+    nextState.player.y = 4;
+    nextState.player.shield = hasRelic(nextState, 'first_strike') ? 1 : 0;
+    nextState.turn = 1;
+    nextState.phase = 'player';
+    nextState.undoLeft = 1;
+    nextState.undoSnapshot = null;
+    nextState.pendingRelics = [];
+    nextState.enemies = config.enemies.map((type, idx) => {
+      const spec = ENEMY_TYPES[type];
+      const coords = [
+        { x: 2, y: 1 },
+        { x: 4, y: 2 },
+        { x: 0, y: 1 },
+        { x: 5, y: 3 },
+        { x: 1, y: 0 },
+        { x: 4, y: 0 },
+      ];
+      const pos = coords[idx % coords.length];
+      return {
+        id: `e_${floor}_${idx + 1}`,
+        type,
+        name: spec.name,
+        glyph: spec.glyph,
+        x: pos.x,
+        y: pos.y,
+        hp: spec.maxHp,
+        maxHp: spec.maxHp,
+        heavy: Boolean(spec.heavy),
+        order: idx + 1,
+        intent: null,
+      };
+    });
+    nextState.tookDamageLastTurn = false;
+    nextState.rerollCost = 18;
+    if (getActiveSynergies(nextState).preservation) {
+      nextState.player.shield = Math.max(nextState.player.shield, 1);
+    }
+    repositionAlliesNearPlayer(nextState);
+    refreshEnemyIntents(nextState);
+    return nextState;
+  }
+
+  function repositionAlliesNearPlayer(state) {
+    const roster = state.allyRoster || [];
+    if (roster.length === 0) {
+      state.allies = [];
+      return;
+    }
+    const p = state.player;
+    const spots = [];
+    for (let y = 0; y < BOARD_SIZE; y++) {
+      for (let x = 0; x < BOARD_SIZE; x++) {
+        if (state.board[y][x] === TILE.FLOOR && !getUnitAt(state, x, y)) {
+          spots.push({ x, y, d: manhattan(x, y, p.x, p.y) });
+        }
+      }
+    }
+    spots.sort((a, b) => a.d - b.d);
+    state.allies = [];
+    roster.forEach((allyType, idx) => {
+      const spec = ALLY_TYPES[allyType];
+      const spot = spots[idx];
+      if (!spec || !spot) return;
+      state.allies.push({
+        id: `ally_${state.floor}_${idx + 1}`,
+        isAlly: true,
+        type: allyType,
+        name: spec.name,
+        glyph: spec.glyph,
+        sprite: spec.sprite,
+        x: spot.x,
+        y: spot.y,
+        hp: spec.maxHp,
+        maxHp: spec.maxHp,
+        damage: spec.damage,
+        push: spec.push,
+      });
+    });
+  }
+
+  function getDailySeed() {
+    const now = new Date();
+    return now.getFullYear() * 10000 + (now.getMonth() + 1) * 100 + now.getDate();
+  }
+
+  function createGame(options = {}) {
+    const mode = options.mode || 'campaign';
+    const seed =
+      options.seed !== undefined
+        ? options.seed
+        : mode === 'daily'
+        ? getDailySeed()
+        : Date.now() & 0x7fffffff;
+
+    const baseState = {
+      mode, // 'campaign' | 'autochess' | 'puzzle' | 'daily' | 'ai_custom'
+      seed,
+      floor: 1,
+      floorTitle: '',
+      floorSubtitle: '',
+      flavorQuote: '',
+      isBossFloor: false,
+      endless: mode === 'daily',
+      puzzleIndex: -1,
+      puzzleParTurns: 0,
+      puzzleHint: '',
+      turn: 1,
+      phase: 'player', // 'player' | 'relic_choice' | 'victory' | 'defeat'
+      board: [],
+      gold: mode === 'autochess' ? 30 : 15,
+      rerollCost: 18,
+      tookDamageLastTurn: false,
+      player: {
+        id: 'player',
+        name: '墨剑客',
+        glyph: '剑',
+        x: 2,
+        y: 4,
+        hp: 5,
+        maxHp: 5,
+        shield: 0,
+        momentum: 0, // 剑意 0..3: at 3, next Strike becomes 破势斩 (2 DMG + extra knockback)
+        cooldowns: { dash: 0, pulse: 0 },
+      },
+      allyRoster: mode === 'autochess' ? ['ally_blade'] : [],
+      allies: [],
+      enemies: [],
+      relics: [],
+      pendingRelics: [],
+      undoLeft: 1,
+      undoSnapshot: null,
+      score: 0,
+      stats: {
+        turns: 0,
+        kills: 0,
+        abyssKills: 0,
+        slamKills: 0,
+        friendlyFireKills: 0,
+        damageBlocked: 0,
+        floorsCleared: 0,
+      },
+    };
+    return generateFloorState(baseState, 1, seed);
+  }
+
+  function createPuzzleGame(puzzleIndex = 0) {
+    const idx = Math.max(0, Math.min(PUZZLES.length - 1, puzzleIndex));
+    const pz = PUZZLES[idx];
+    const board = Array.from({ length: BOARD_SIZE }, () => Array(BOARD_SIZE).fill(TILE.FLOOR));
+    for (const [x, y] of pz.pillars || []) {
+      if (inBounds(x, y)) board[y][x] = TILE.PILLAR;
+    }
+    for (const [x, y] of pz.abyss || []) {
+      if (inBounds(x, y)) board[y][x] = TILE.ABYSS;
+    }
+
+    const st = {
+      mode: 'puzzle',
+      seed: 9000 + idx,
+      floor: pz.floorVisual || idx + 1,
+      floorTitle: `残局 · ${pz.title}`,
+      floorSubtitle: pz.subtitle,
+      flavorQuote: pz.hint,
+      isBossFloor: false,
+      endless: false,
+      puzzleIndex: idx,
+      puzzleParTurns: pz.parTurns || 1,
+      puzzleHint: pz.hint,
+      turn: 1,
+      phase: 'player',
+      board,
+      gold: 0,
+      rerollCost: 18,
+      tookDamageLastTurn: false,
+      player: {
+        id: 'player',
+        name: '墨剑客',
+        glyph: '剑',
+        x: pz.player.x,
+        y: pz.player.y,
+        hp: pz.player.hp,
+        maxHp: pz.player.maxHp,
+        shield: 0,
+        momentum: pz.player.momentum || 0,
+        cooldowns: { ...pz.player.cooldowns },
+      },
+      allyRoster: [],
+      allies: [],
+      enemies: pz.enemies.map((e, i) => {
+        const spec = ENEMY_TYPES[e.type];
+        return {
+          id: `pz_e_${i + 1}`,
+          type: e.type,
+          name: spec.name,
+          glyph: spec.glyph,
+          x: e.x,
+          y: e.y,
+          hp: e.hp ?? spec.maxHp,
+          maxHp: e.maxHp ?? spec.maxHp,
+          heavy: Boolean(spec.heavy),
+          order: i + 1,
+          intent: e.intent ? { ...e.intent } : null,
+        };
+      }),
+      relics: [...(pz.relics || [])],
+      pendingRelics: [],
+      undoLeft: 3,
+      undoSnapshot: null,
+      score: 0,
+      stats: {
+        turns: 0,
+        kills: 0,
+        abyssKills: 0,
+        slamKills: 0,
+        friendlyFireKills: 0,
+        damageBlocked: 0,
+        floorsCleared: 0,
+      },
+    };
+    st.enemies.forEach((e, i) => {
+      e.order = i + 1;
+      if (!e.intent) e.intent = computeSingleEnemyIntent(st, e);
+    });
+    return st;
+  }
+
+  // Create a verified custom AI-designed stage (validates bounds, connectivity & non-overlap!)
+  function createCustomArenaGame(spec = {}) {
+    const board = Array.from({ length: BOARD_SIZE }, () => Array(BOARD_SIZE).fill(TILE.FLOOR));
+    const px = Math.max(0, Math.min(5, Number(spec.playerX ?? 2)));
+    const py = Math.max(0, Math.min(5, Number(spec.playerY ?? 4)));
+
+    for (const [x, y] of spec.pillars || []) {
+      if (inBounds(x, y) && !(x === px && y === py)) {
+        board[y][x] = TILE.PILLAR;
+        if (!areAllFloorsConnected(board)) board[y][x] = TILE.FLOOR;
+      }
+    }
+    for (const [x, y] of spec.abyss || []) {
+      if (inBounds(x, y) && !(x === px && y === py) && board[y][x] === TILE.FLOOR) {
+        board[y][x] = TILE.ABYSS;
+        if (!areAllFloorsConnected(board)) board[y][x] = TILE.FLOOR;
+      }
+    }
+
+    const occupied = new Set([`${px},${py}`]);
+    const enemies = [];
+    const rawEnemies = Array.isArray(spec.enemies) && spec.enemies.length > 0 ? spec.enemies : [
+      { type: 'striker', x: 2, y: 1 },
+      { type: 'archer', x: 4, y: 1 },
+      { type: 'cinder', x: 3, y: 2 },
+    ];
+
+    rawEnemies.slice(0, 6).forEach((item, idx) => {
+      const type = ENEMY_TYPES[item.type] ? item.type : 'striker';
+      const es = ENEMY_TYPES[type];
+      let ex = Math.max(0, Math.min(5, Number(item.x ?? idx)));
+      let ey = Math.max(0, Math.min(5, Number(item.y ?? 1)));
+      if (board[ey][ex] !== TILE.FLOOR || occupied.has(`${ex},${ey}`)) {
+        // Find nearest open floor tile
+        let found = null;
+        for (let y = 0; y < BOARD_SIZE && !found; y++) {
+          for (let x = 0; x < BOARD_SIZE && !found; x++) {
+            if (board[y][x] === TILE.FLOOR && !occupied.has(`${x},${y}`)) {
+              found = { x, y };
+            }
+          }
+        }
+        if (!found) return;
+        ex = found.x;
+        ey = found.y;
+      }
+      occupied.add(`${ex},${ey}`);
+      enemies.push({
+        id: `ai_e_${idx + 1}`,
+        type,
+        name: es.name,
+        glyph: es.glyph,
+        x: ex,
+        y: ey,
+        hp: Math.max(1, Math.min(es.maxHp + 2, Number(item.hp ?? es.maxHp))),
+        maxHp: Math.max(1, Math.min(es.maxHp + 2, Number(item.hp ?? es.maxHp))),
+        heavy: Boolean(es.heavy),
+        order: idx + 1,
+        intent: null,
+      });
+    });
+
+    const isBoss = enemies.some((e) => e.type === 'boss');
+    const st = {
+      mode: 'ai_custom',
+      seed: Date.now() & 0x7fffffff,
+      floor: isBoss ? 7 : Math.max(1, Math.min(6, Number(spec.biomeFloor ?? 3))),
+      floorTitle: String(spec.title || 'AI 定制墨阵').slice(0, 14),
+      floorSubtitle: String(spec.subtitle || '天机推演 · 专属险局').slice(0, 26),
+      flavorQuote: String(spec.flavorQuote || '').slice(0, 80),
+      isBossFloor: isBoss,
+      endless: false,
+      puzzleIndex: -1,
+      puzzleParTurns: 0,
+      puzzleHint: '',
+      turn: 1,
+      phase: 'player',
+      board,
+      gold: 30,
+      rerollCost: 18,
+      tookDamageLastTurn: false,
+      player: {
+        id: 'player',
+        name: '墨剑客',
+        glyph: '剑',
+        x: px,
+        y: py,
+        hp: 5,
+        maxHp: 5,
+        shield: 0,
+        momentum: Number(spec.startMomentum ?? 0),
+        cooldowns: { dash: 0, pulse: 0 },
+      },
+      allyRoster: [],
+      allies: [],
+      enemies,
+      relics: (spec.relics || []).filter((r) => RELICS.some((x) => x.id === r)).slice(0, 2),
+      pendingRelics: [],
+      undoLeft: 2,
+      undoSnapshot: null,
+      score: 0,
+      stats: {
+        turns: 0,
+        kills: 0,
+        abyssKills: 0,
+        slamKills: 0,
+        friendlyFireKills: 0,
+        damageBlocked: 0,
+        floorsCleared: 0,
+      },
+    };
+    refreshEnemyIntents(st);
+    return st;
+  }
+
+  // List all legal player actions for current state
+  function getValidPlayerActions(state) {
+    if (state.phase !== 'player' || state.player.hp <= 0) return [];
+    const actions = [];
+    const p = state.player;
+
+    // 1. Guard (Wait in place)
+    actions.push({ type: 'guard', x: p.x, y: p.y });
+
+    // 2. Adjacent Move or Strike+Shove (never strike own allies!)
+    for (const d of DIRS) {
+      const nx = p.x + d.dx;
+      const ny = p.y + d.dy;
+      if (!inBounds(nx, ny)) continue;
+      const occ = getUnitAt(state, nx, ny);
+      if (occ && occ.id !== 'player' && !occ.isAlly) {
+        actions.push({ type: 'strike', x: nx, y: ny, dx: d.dx, dy: d.dy, targetId: occ.id });
+      } else if (!occ && state.board[ny][nx] === TILE.FLOOR) {
+        actions.push({ type: 'move', x: nx, y: ny, dx: d.dx, dy: d.dy });
+      }
+    }
+
+    // 3. Flash Dash (2..4 tiles orthogonal, passes over enemies/allies & abyss, blocked by pillars, lands on empty FLOOR; never harms allies)
+    if (p.cooldowns.dash === 0) {
+      for (const d of DIRS) {
+        const piercedIds = [];
+        for (let step = 1; step <= SKILLS.dash.maxRange; step++) {
+          const nx = p.x + d.dx * step;
+          const ny = p.y + d.dy * step;
+          if (!inBounds(nx, ny) || state.board[ny][nx] === TILE.PILLAR) break;
+          const occ = getUnitAt(state, nx, ny);
+          if (occ && occ.id !== 'player') {
+            if (!occ.isAlly) piercedIds.push(occ.id);
+          } else if (step >= SKILLS.dash.minRange && state.board[ny][nx] === TILE.FLOOR) {
+            actions.push({
+              type: 'dash',
+              x: nx,
+              y: ny,
+              dx: d.dx,
+              dy: d.dy,
+              steps: step,
+              piercedIds: [...piercedIds],
+            });
+          }
+        }
+      }
+    }
+
+    // 4. Ink Pulse (available if off cooldown and at least 1 enemy is orthogonally adjacent)
+    if (p.cooldowns.pulse === 0) {
+      const adjEnemyIds = [];
+      for (const d of DIRS) {
+        const occ = getUnitAt(state, p.x + d.dx, p.y + d.dy);
+        if (occ && occ.id !== 'player' && !occ.isAlly) adjEnemyIds.push(occ.id);
+      }
+      if (adjEnemyIds.length > 0) {
+        actions.push({ type: 'pulse', x: p.x, y: p.y, targetIds: adjEnemyIds });
+      }
+    }
+
+    return actions;
+  }
+
+  function applyDamage(state, target, amount, meta, events) {
+    if (!target || target.hp <= 0 || amount <= 0) return { dealt: 0, killed: false, blocked: 0 };
+    let dmg = amount;
+    let blocked = 0;
+
+    if (target.id === 'player' && target.shield > 0) {
+      blocked = Math.min(target.shield, dmg);
+      target.shield -= blocked;
+      dmg -= blocked;
+      state.stats.damageBlocked += blocked;
+      if (blocked > 0) {
+        events.push({
+          type: 'block',
+          targetId: 'player',
+          x: target.x,
+          y: target.y,
+          amount: blocked,
+        });
+        if (getActiveSynergies(state).preservation) {
+          state.player.momentum = Math.min(3, (state.player.momentum || 0) + 1);
+          events.push({ type: 'synergy_trigger', path: 'preservation', x: target.x, y: target.y });
+        }
+      }
+    }
+
+    if (dmg <= 0) {
+      return { dealt: 0, killed: false, blocked };
+    }
+
+    target.hp = Math.max(0, target.hp - dmg);
+    const killed = target.hp === 0;
+    events.push({
+      type: 'damage',
+      targetId: target.id,
+      x: target.x,
+      y: target.y,
+      amount: dmg,
+      source: meta.source || 'attack',
+      friendlyFire: Boolean(meta.friendlyFire),
+      killed,
+    });
+
+    if (killed && target.id !== 'player' && !target.isAlly) {
+      registerEnemyKill(state, target, meta, events);
+    }
+
+    return { dealt: dmg, killed, blocked };
+  }
+
+  function registerEnemyKill(state, enemy, meta, events) {
+    if (!enemy || enemy.isAlly || enemy.id === 'player') return;
+    const spec = ENEMY_TYPES[enemy.type];
+    state.stats.kills += 1;
+    let bonus = 0;
+    if (meta.cause === 'abyss') {
+      state.stats.abyssKills += 1;
+      bonus = 30;
+    } else if (meta.cause === 'slam' || meta.cause === 'collision') {
+      state.stats.slamKills += 1;
+      bonus = 20;
+    }
+    if (meta.friendlyFire) {
+      state.stats.friendlyFireKills += 1;
+      bonus += 50;
+    }
+    const goldGain =
+      (spec ? spec.gold || 8 : 8) +
+      (meta.cause === 'abyss' ? 4 : 0) +
+      (meta.friendlyFire ? 6 : 0);
+    state.gold = (state.gold || 0) + goldGain;
+    state.score += (spec ? spec.score : 40) + bonus;
+    state.player.momentum = Math.min(3, (state.player.momentum || 0) + 1);
+
+    if (getActiveSynergies(state).hunt) {
+      state.player.momentum = Math.min(3, (state.player.momentum || 0) + 1);
+      state.player.shield = Math.min(3, (state.player.shield || 0) + 1);
+      events.push({ type: 'synergy_trigger', path: 'hunt', x: state.player.x, y: state.player.y });
+    }
+
+    if (hasRelic(state, 'tailwind')) {
+      state.player.cooldowns.dash = Math.max(0, state.player.cooldowns.dash - 1);
+      state.player.cooldowns.pulse = Math.max(0, state.player.cooldowns.pulse - 1);
+      events.push({ type: 'relic_trigger', relicId: 'tailwind', x: state.player.x, y: state.player.y });
+    }
+
+    events.push({
+      type: 'kill',
+      targetId: enemy.id,
+      enemyType: enemy.type,
+      x: enemy.x,
+      y: enemy.y,
+      cause: meta.cause || 'attack',
+      friendlyFire: Boolean(meta.friendlyFire),
+      points: (spec ? spec.score : 40) + bonus,
+      gold: goldGain,
+    });
+  }
+
+  function triggerDestructionShockwave(state, cx, cy, excludeIds, events) {
+    if (!getActiveSynergies(state).destruction) return;
+    let triggered = false;
+    for (const d of DIRS) {
+      const tx = cx + d.dx;
+      const ty = cy + d.dy;
+      if (!inBounds(tx, ty)) continue;
+      const occ = getUnitAt(state, tx, ty);
+      if (occ && occ.id !== 'player' && !occ.isAlly && occ.hp > 0 && !excludeIds.has(occ.id)) {
+        if (!triggered) {
+          triggered = true;
+          events.push({ type: 'synergy_trigger', path: 'destruction', x: cx, y: cy });
+        }
+        applyDamage(
+          state,
+          occ,
+          1,
+          { cause: 'shockwave', source: 'synergy_destruction', isShockwave: true },
+          events
+        );
+      }
+    }
+  }
+
+  function pushUnit(state, unit, dx, dy, distance, meta, events, depth = 0) {
+    if (!unit || unit.hp <= 0 || distance <= 0 || (dx === 0 && dy === 0) || depth > 4) return;
+    const slamDmg = getSlamDamage(state);
+
+    for (let step = 0; step < distance; step++) {
+      if (unit.hp <= 0) break;
+      const nx = unit.x + dx;
+      const ny = unit.y + dy;
+
+      // Wall or Pillar slam
+      if (!inBounds(nx, ny) || state.board[ny][nx] === TILE.PILLAR) {
+        events.push({
+          type: 'slam',
+          targetId: unit.id,
+          x: unit.x,
+          y: unit.y,
+          dx,
+          dy,
+          dmg: slamDmg,
+        });
+        applyDamage(state, unit, slamDmg, { ...meta, cause: 'slam', source: 'slam' }, events);
+        if (!meta.isShockwave) {
+          triggerDestructionShockwave(state, unit.x, unit.y, new Set([unit.id]), events);
+        }
+        break;
+      }
+
+      // Abyss drop
+      if (state.board[ny][nx] === TILE.ABYSS) {
+        if (unit.heavy) {
+          events.push({
+            type: 'abyss_resist',
+            targetId: unit.id,
+            x: unit.x,
+            y: unit.y,
+            abyssX: nx,
+            abyssY: ny,
+            dmg: 2,
+          });
+          applyDamage(state, unit, 2, { ...meta, cause: 'slam', source: 'abyss_resist' }, events);
+          if (!meta.isShockwave) {
+            triggerDestructionShockwave(state, unit.x, unit.y, new Set([unit.id]), events);
+          }
+          break;
+        }
+        const fromX = unit.x;
+        const fromY = unit.y;
+        unit.x = nx;
+        unit.y = ny;
+        unit.hp = 0;
+        events.push({
+          type: 'push_move',
+          targetId: unit.id,
+          fromX,
+          fromY,
+          toX: nx,
+          toY: ny,
+        });
+        events.push({
+          type: 'abyss_drop',
+          targetId: unit.id,
+          x: nx,
+          y: ny,
+          friendlyFire: Boolean(meta.friendlyFire),
+        });
+        if (unit.id !== 'player' && !unit.isAlly) {
+          registerEnemyKill(state, unit, { ...meta, cause: 'abyss' }, events);
+        }
+        break;
+      }
+
+      // Collision with another living unit
+      const other = getUnitAt(state, nx, ny);
+      if (other && other.id !== unit.id) {
+        events.push({
+          type: 'collision',
+          unitId: unit.id,
+          otherId: other.id,
+          x: other.x,
+          y: other.y,
+          dx,
+          dy,
+          dmg: slamDmg,
+        });
+        applyDamage(state, unit, slamDmg, { ...meta, cause: 'collision', source: 'collision' }, events);
+        applyDamage(state, other, slamDmg, { ...meta, cause: 'collision', source: 'collision' }, events);
+        if (!meta.isShockwave) {
+          triggerDestructionShockwave(state, other.x, other.y, new Set([unit.id, other.id]), events);
+        }
+
+        // Domino relic: chain shove the impacted enemy 1 tile further
+        if (hasRelic(state, 'domino') && other.id !== 'player' && !other.isAlly && other.hp > 0) {
+          events.push({ type: 'relic_trigger', relicId: 'domino', x: other.x, y: other.y });
+          pushUnit(state, other, dx, dy, 1, meta, events, depth + 1);
+        }
+        break;
+      }
+
+      // Empty floor tile: slide smoothly
+      const fromX = unit.x;
+      const fromY = unit.y;
+      unit.x = nx;
+      unit.y = ny;
+      events.push({
+        type: 'push_move',
+        targetId: unit.id,
+        fromX,
+        fromY,
+        toX: nx,
+        toY: ny,
+      });
+    }
+  }
+
+  // Auto-Chess Ally pathfinding & autonomous combat phase
+  function findAllyNextStep(state, ally, goalCheckFn, scoreFn) {
+    const startKey = `${ally.x},${ally.y}`;
+    const queue = [{ x: ally.x, y: ally.y, firstStep: null, dist: 0 }];
+    const visited = new Set([startKey]);
+    let bestFallback = null;
+
+    while (queue.length > 0) {
+      const cur = queue.shift();
+      if (cur.dist > 0 && goalCheckFn(cur.x, cur.y)) {
+        return cur.firstStep;
+      }
+      if (cur.dist === 1) {
+        const s = scoreFn(cur.x, cur.y);
+        if (!bestFallback || s < bestFallback.score) {
+          bestFallback = { x: cur.x, y: cur.y, score: s };
+        }
+      }
+      for (const d of DIRS) {
+        const nx = cur.x + d.dx;
+        const ny = cur.y + d.dy;
+        const key = `${nx},${ny}`;
+        if (!isWalkableFloor(state.board, nx, ny) || visited.has(key)) continue;
+        const occ = getUnitAt(state, nx, ny);
+        if (occ && occ.id !== ally.id) continue;
+        visited.add(key);
+        queue.push({
+          x: nx,
+          y: ny,
+          firstStep: cur.firstStep || { x: nx, y: ny },
+          dist: cur.dist + 1,
+        });
+      }
+    }
+    return bestFallback ? { x: bestFallback.x, y: bestFallback.y } : null;
+  }
+
+  function resolveAlliesPhase(state, events) {
+    const allies = getLivingAllies(state);
+    if (allies.length === 0) return;
+
+    for (const ally of allies) {
+      if (ally.hp <= 0 || state.player.hp <= 0) continue;
+      const enemies = getLivingEnemies(state);
+      if (enemies.length === 0) break;
+
+      if (ally.type === 'ally_archer') {
+        const targets = enemies
+          .filter(
+            (e) =>
+              (e.x === ally.x || e.y === ally.y) &&
+              hasClearLine(state.board, ally.x, ally.y, e.x, e.y) &&
+              isLineClearOfUnits(state, ally.x, ally.y, e.x, e.y)
+          )
+          .sort((a, b) => manhattan(ally.x, ally.y, a.x, a.y) - manhattan(ally.x, ally.y, b.x, b.y));
+
+        if (targets.length > 0) {
+          const target = targets[0];
+          const dx = Math.sign(target.x - ally.x);
+          const dy = Math.sign(target.y - ally.y);
+          events.push({
+            type: 'ally_attack',
+            allyId: ally.id,
+            allyType: ally.type,
+            pattern: 'ray',
+            fromX: ally.x,
+            fromY: ally.y,
+            toX: target.x,
+            toY: target.y,
+            dx,
+            dy,
+            targetId: target.id,
+          });
+          applyDamage(state, target, ally.damage || 1, { cause: 'ally_attack', source: ally.id }, events);
+        } else {
+          const step = findAllyNextStep(
+            state,
+            ally,
+            (x, y) =>
+              enemies.some(
+                (e) =>
+                  (e.x === x || e.y === y) &&
+                  manhattan(x, y, e.x, e.y) >= 2 &&
+                  hasClearLine(state.board, x, y, e.x, e.y)
+              ),
+            (x, y) => {
+              let minD = 99;
+              for (const e of enemies) {
+                const aligned = e.x === x || e.y === y ? 0 : 2;
+                minD = Math.min(minD, aligned + Math.abs(manhattan(x, y, e.x, e.y) - 3));
+              }
+              return minD;
+            }
+          );
+          if (step) {
+            const fromX = ally.x;
+            const fromY = ally.y;
+            ally.x = step.x;
+            ally.y = step.y;
+            events.push({ type: 'ally_move', allyId: ally.id, fromX, fromY, toX: step.x, toY: step.y });
+          }
+        }
+      } else {
+        const adj = [];
+        for (const d of DIRS) {
+          const occ = getUnitAt(state, ally.x + d.dx, ally.y + d.dy);
+          if (occ && occ.id !== 'player' && !occ.isAlly && occ.hp > 0) {
+            const px = occ.x + d.dx;
+            const py = occ.y + d.dy;
+            let prio = 10 - occ.hp;
+            if (inBounds(px, py) && state.board[py][px] === TILE.ABYSS && !occ.heavy) prio += 100;
+            else if (!inBounds(px, py) || state.board[py][px] === TILE.PILLAR || getUnitAt(state, px, py)) prio += 30;
+            adj.push({ target: occ, dx: d.dx, dy: d.dy, prio });
+          }
+        }
+        if (adj.length > 0) {
+          adj.sort((a, b) => b.prio - a.prio);
+          const { target, dx, dy } = adj[0];
+          events.push({
+            type: 'ally_attack',
+            allyId: ally.id,
+            allyType: ally.type,
+            pattern: 'melee',
+            fromX: ally.x,
+            fromY: ally.y,
+            toX: target.x,
+            toY: target.y,
+            dx,
+            dy,
+            targetId: target.id,
+          });
+          applyDamage(state, target, ally.damage || 1, { cause: 'ally_attack', source: ally.id }, events);
+          if (target.hp > 0 && (ally.push || 0) > 0) {
+            pushUnit(state, target, dx, dy, ally.push, { source: ally.id }, events);
+          }
+        } else {
+          const step = findAllyNextStep(
+            state,
+            ally,
+            (x, y) => enemies.some((e) => manhattan(x, y, e.x, e.y) === 1),
+            (x, y) => Math.min(...enemies.map((e) => manhattan(x, y, e.x, e.y)))
+          );
+          if (step) {
+            const fromX = ally.x;
+            const fromY = ally.y;
+            ally.x = step.x;
+            ally.y = step.y;
+            events.push({ type: 'ally_move', allyId: ally.id, fromX, fromY, toX: step.x, toY: step.y });
+          }
+        }
+      }
+    }
+  }
+
+  function pickRelicChoices(state, salt = 0) {
+    const owned = new Set(state.relics);
+    const available = RELICS.filter((r) => !owned.has(r.id));
+    if (available.length <= 3) return available.map((r) => r.id);
+    const rng = createRng(state.seed + state.floor * 104729 + state.stats.kills * 31 + salt * 9973);
+    const copy = [...available];
+    for (let i = copy.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [copy[i], copy[j]] = [copy[j], copy[i]];
+    }
+    return copy.slice(0, 3).map((r) => r.id);
+  }
+
+  // Execute one complete turn (Player Action -> Auto-Chess Allies -> Enemy Phase -> Cleanup / Transition)
+  function executeTurn(prevState, action, options = {}) {
+    if (prevState.phase !== 'player' || prevState.player.hp <= 0) {
+      return { state: prevState, events: [], valid: false };
+    }
+
+    const validActions = getValidPlayerActions(prevState);
+    const matched = validActions.find(
+      (a) => a.type === action.type && a.x === action.x && a.y === action.y
+    );
+    if (!matched) {
+      return { state: prevState, events: [], valid: false };
+    }
+
+    const state = cloneState(prevState);
+    if (!options.isSimulation) {
+      const snap = cloneState(prevState);
+      snap.undoSnapshot = null;
+      state.undoSnapshot = snap;
+    }
+
+    const events = [];
+    const playerStartHp = state.player.hp;
+    const playerStartKills = state.stats.kills;
+    const playerStartFriendly = state.stats.friendlyFireKills;
+    const playerStartAbyss = state.stats.abyssKills;
+
+    // --- PHASE 1: PLAYER ACTION ---
+    const p = state.player;
+    state.stats.turns += 1;
+
+    if (matched.type === 'move') {
+      const fromX = p.x;
+      const fromY = p.y;
+      p.x = matched.x;
+      p.y = matched.y;
+      p.momentum = Math.max(0, (p.momentum || 0) - 1);
+      events.push({ type: 'player_move', fromX, fromY, toX: p.x, toY: p.y });
+    } else if (matched.type === 'guard') {
+      const shieldGain = hasRelic(state, 'jade_guard') ? 2 : 1;
+      p.shield = Math.max(p.shield, shieldGain);
+      events.push({ type: 'player_guard', x: p.x, y: p.y, shield: p.shield });
+    } else if (matched.type === 'strike') {
+      const target = getEnemyById(state, matched.targetId);
+      const empowered = (p.momentum || 0) >= 3;
+      const strikeDmg = empowered ? 2 : 1;
+      const pushDist = getPushDistance(state) + (empowered ? 1 : 0);
+      if (empowered) {
+        p.momentum = 0;
+      } else {
+        p.momentum = Math.min(3, (p.momentum || 0) + 1);
+      }
+      events.push({
+        type: 'player_strike',
+        fromX: p.x,
+        fromY: p.y,
+        toX: matched.x,
+        toY: matched.y,
+        dx: matched.dx,
+        dy: matched.dy,
+        targetId: matched.targetId,
+        empowered,
+      });
+      if (target && target.hp > 0) {
+        applyDamage(state, target, strikeDmg, { cause: 'strike', source: 'player' }, events);
+        if (target.hp > 0) {
+          pushUnit(state, target, matched.dx, matched.dy, pushDist, { source: 'player' }, events);
+        }
+      }
+    } else if (matched.type === 'dash') {
+      const fromX = p.x;
+      const fromY = p.y;
+      p.x = matched.x;
+      p.y = matched.y;
+      p.cooldowns.dash = getDashMaxCooldown(state) + 1;
+      if (matched.piercedIds.length > 0) {
+        p.momentum = Math.min(3, (p.momentum || 0) + 1);
+        if (getActiveSynergies(state).hunt) {
+          p.momentum = Math.min(3, (p.momentum || 0) + 1);
+          p.shield = Math.min(3, (p.shield || 0) + 1);
+          events.push({ type: 'synergy_trigger', path: 'hunt', x: p.x, y: p.y });
+        }
+      }
+      events.push({
+        type: 'player_dash',
+        fromX,
+        fromY,
+        toX: p.x,
+        toY: p.y,
+        dx: matched.dx,
+        dy: matched.dy,
+        piercedIds: matched.piercedIds,
+      });
+      const shadowBonus = hasRelic(state, 'shadow_step');
+      matched.piercedIds.forEach((eid, idx) => {
+        const target = getEnemyById(state, eid);
+        if (target && target.hp > 0) {
+          const dmg = idx === 0 && shadowBonus ? 2 : 1;
+          applyDamage(state, target, dmg, { cause: 'dash', source: 'player' }, events);
+        }
+      });
+    } else if (matched.type === 'pulse') {
+      p.cooldowns.pulse = getPulseMaxCooldown() + 1;
+      p.momentum = Math.min(3, (p.momentum || 0) + 1);
+      events.push({ type: 'player_pulse', x: p.x, y: p.y });
+      const pushDist = getPushDistance(state);
+      for (const d of DIRS) {
+        const occ = getUnitAt(state, p.x + d.dx, p.y + d.dy);
+        if (occ && occ.id !== 'player' && !occ.isAlly && occ.hp > 0) {
+          pushUnit(state, occ, d.dx, d.dy, pushDist, { source: 'player' }, events);
+        }
+      }
+    }
+
+    // --- PHASE 1.5: AUTO-CHESS ALLIES PHASE ---
+    if (getLivingEnemies(state).length > 0 && state.player.hp > 0) {
+      resolveAlliesPhase(state, events);
+    }
+
+    // Snapshot post-player+ally state for live preview overlays
+    const postPlayerEnemySnapshot = state.enemies.map((e) => ({
+      id: e.id,
+      type: e.type,
+      x: e.x,
+      y: e.y,
+      hp: e.hp,
+      maxHp: e.maxHp,
+      intent: e.intent ? { ...e.intent } : null,
+      impact: e.hp > 0 ? getAttackImpact(state, e) : { tiles: [], hitUnitIds: [] },
+    }));
+
+    const playerPhaseCount = events.length;
+
+    // --- PHASE 2: ENEMY PHASE ---
+    if (getLivingEnemies(state).length > 0 && state.player.hp > 0) {
+      const orderedEnemies = [...state.enemies]
+        .filter((e) => e.hp > 0)
+        .sort((a, b) => a.order - b.order);
+
+      for (const enemy of orderedEnemies) {
+        if (enemy.hp <= 0 || state.player.hp <= 0) continue;
+        const intent = enemy.intent;
+        if (!intent || intent.type === 'wait') continue;
+
+        if (intent.type === 'attack') {
+          const impact = getAttackImpact(state, enemy);
+          events.push({
+            type: 'enemy_attack',
+            enemyId: enemy.id,
+            enemyType: enemy.type,
+            pattern: intent.pattern,
+            fromX: enemy.x,
+            fromY: enemy.y,
+            dx: intent.dx,
+            dy: intent.dy,
+            tiles: impact.tiles,
+          });
+
+          const hitEntries = impact.tiles
+            .map((t) => ({ tile: t, unit: getUnitAt(state, t.x, t.y) }))
+            .filter((item) => item.unit && item.unit.id !== enemy.id && item.unit.hp > 0);
+
+          const seenUnits = new Set();
+          for (const { tile, unit } of hitEntries) {
+            if (seenUnits.has(unit.id) || unit.hp <= 0) continue;
+            seenUnits.add(unit.id);
+            const isFriendlyFire = unit.id !== 'player' && !unit.isAlly;
+            const dmgRes = applyDamage(
+              state,
+              unit,
+              intent.damage,
+              {
+                cause: 'enemy_attack',
+                source: enemy.id,
+                friendlyFire: isFriendlyFire,
+              },
+              events
+            );
+
+            // Jade Guard reflect against adjacent melee attacks
+            if (
+              unit.id === 'player' &&
+              dmgRes.blocked > 0 &&
+              hasRelic(state, 'jade_guard') &&
+              (intent.pattern === 'melee' || intent.pattern === 'cleave') &&
+              manhattan(enemy.x, enemy.y, p.x, p.y) === 1 &&
+              enemy.hp > 0
+            ) {
+              events.push({ type: 'relic_trigger', relicId: 'jade_guard', x: p.x, y: p.y });
+              applyDamage(state, enemy, 1, { cause: 'reflect', source: 'player' }, events);
+            }
+
+            // Knockback from Brute cleave, Cinder detonation, or Boss strikes
+            if (unit.hp > 0 && (tile.pushDx !== 0 || tile.pushDy !== 0)) {
+              pushUnit(
+                state,
+                unit,
+                tile.pushDx,
+                tile.pushDy,
+                1,
+                { source: enemy.id, friendlyFire: isFriendlyFire },
+                events
+              );
+            }
+          }
+
+          // Cinder destroys itself after detonation
+          if (intent.pattern === 'detonate' && enemy.hp > 0) {
+            enemy.hp = 0;
+            events.push({
+              type: 'cinder_self_destruct',
+              enemyId: enemy.id,
+              x: enemy.x,
+              y: enemy.y,
+            });
+            registerEnemyKill(state, enemy, { cause: 'detonate', friendlyFire: false }, events);
+          }
+
+          // Post-attack pursuit for nimble enemies
+          if (enemy.hp > 0 && state.player.hp > 0 && enemy.type !== 'brute') {
+            const afterIntent = computeSingleEnemyIntent(state, enemy);
+            if (afterIntent.type === 'move') {
+              const step = computeEnemyMoveStep(state, enemy);
+              if (step) {
+                const fromX = enemy.x;
+                const fromY = enemy.y;
+                enemy.x = step.x;
+                enemy.y = step.y;
+                events.push({
+                  type: 'enemy_move',
+                  enemyId: enemy.id,
+                  fromX,
+                  fromY,
+                  toX: step.x,
+                  toY: step.y,
+                  pursuit: true,
+                });
+              }
+            }
+          }
+        } else if (intent.type === 'move') {
+          const maxSteps = enemy.type === 'striker' && manhattan(enemy.x, enemy.y, p.x, p.y) >= 3 ? 2 : 1;
+          for (let s = 0; s < maxSteps; s++) {
+            if (enemy.hp <= 0 || state.player.hp <= 0) break;
+            const curCheck = computeSingleEnemyIntent(state, enemy);
+            if (curCheck.type === 'attack') break;
+
+            const step = computeEnemyMoveStep(state, enemy);
+            if (!step) break;
+            const fromX = enemy.x;
+            const fromY = enemy.y;
+            enemy.x = step.x;
+            enemy.y = step.y;
+            events.push({
+              type: 'enemy_move',
+              enemyId: enemy.id,
+              fromX,
+              fromY,
+              toX: step.x,
+              toY: step.y,
+            });
+          }
+        }
+      }
+    }
+
+    // --- PHASE 3: END OF TURN CLEANUP & STATE TRANSITIONS ---
+    const tookDamageThisTurn = state.player.hp < playerStartHp;
+    state.tookDamageLastTurn = tookDamageThisTurn;
+    state.player.shield = 0;
+    state.player.cooldowns.dash = Math.max(0, state.player.cooldowns.dash - 1);
+    state.player.cooldowns.pulse = Math.max(0, state.player.cooldowns.pulse - 1);
+
+    if (state.player.hp <= 0) {
+      state.phase = 'defeat';
+      state.defeatReason = 'hp_zero';
+      events.push({ type: 'defeat', floor: state.floor, score: state.score, reason: 'hp_zero' });
+    } else if (getLivingEnemies(state).length === 0) {
+      state.stats.floorsCleared += 1;
+      state.score += 100 * state.floor;
+      const floorGold = 18 + (state.player.hp === state.player.maxHp ? 10 : 0);
+      state.gold = (state.gold || 0) + floorGold;
+
+      if (hasRelic(state, 'crimson_edge') && state.player.hp < state.player.maxHp) {
+        state.player.hp = Math.min(state.player.maxHp, state.player.hp + 1);
+        events.push({ type: 'heal', x: state.player.x, y: state.player.y, amount: 1 });
+      }
+
+      if (state.mode === 'puzzle' || state.mode === 'ai_custom') {
+        state.phase = 'victory';
+        events.push({ type: 'victory', floor: state.floor, score: state.score, mode: state.mode });
+      } else if (!state.endless && state.floor === CAMPAIGN_FLOORS) {
+        state.phase = 'victory';
+        events.push({ type: 'victory', floor: state.floor, score: state.score, mode: state.mode });
+      } else {
+        const choices = pickRelicChoices(state);
+        if (choices.length > 0) {
+          state.phase = 'relic_choice';
+          state.pendingRelics = choices;
+          events.push({ type: 'floor_clear', floor: state.floor, choices, gold: floorGold });
+        } else {
+          const nextFloorState = generateFloorState(state, state.floor + 1, state.seed);
+          events.push({ type: 'floor_clear', floor: state.floor, choices: [], gold: floorGold });
+          return {
+            state: nextFloorState,
+            events,
+            playerPhaseCount,
+            postPlayerEnemySnapshot,
+            valid: true,
+            summary: {
+              damageTakenByPlayer: Math.max(0, playerStartHp - state.player.hp),
+              killsThisTurn: state.stats.kills - playerStartKills,
+              friendlyFireKillsThisTurn: state.stats.friendlyFireKills - playerStartFriendly,
+              abyssKillsThisTurn: state.stats.abyssKills - playerStartAbyss,
+              floorCleared: true,
+            },
+          };
+        }
+      }
+    } else if (state.mode === 'puzzle' && state.puzzleParTurns > 0 && state.turn >= state.puzzleParTurns) {
+      state.phase = 'defeat';
+      state.defeatReason = 'turn_limit';
+      events.push({ type: 'defeat', floor: state.floor, score: state.score, reason: 'turn_limit' });
+    } else {
+      state.turn += 1;
+      if (getActiveSynergies(state).preservation && !tookDamageThisTurn) {
+        state.player.shield = 1;
+        events.push({ type: 'synergy_trigger', path: 'preservation', x: state.player.x, y: state.player.y });
+      }
+      refreshEnemyIntents(state);
+    }
+
+    return {
+      state,
+      events,
+      playerPhaseCount,
+      postPlayerEnemySnapshot,
+      valid: true,
+      summary: {
+        damageTakenByPlayer: Math.max(0, playerStartHp - state.player.hp),
+        killsThisTurn: state.stats.kills - playerStartKills,
+        friendlyFireKillsThisTurn: state.stats.friendlyFireKills - playerStartFriendly,
+        abyssKillsThisTurn: state.stats.abyssKills - playerStartAbyss,
+        floorCleared: state.phase === 'relic_choice' || state.phase === 'victory',
+      },
+    };
+  }
+
+  // Pure dry-run preview used by Canvas hover overlay & tactical advisor
+  function simulatePlayerAction(state, action) {
+    const res = executeTurn(state, action, { isSimulation: true });
+    if (!res.valid) return null;
+
+    const friendlyFireHits = res.events.filter(
+      (ev) => ev.type === 'damage' && ev.friendlyFire
+    );
+    const abyssDrops = res.events.filter((ev) => ev.type === 'abyss_drop');
+    const slams = res.events.filter((ev) => ev.type === 'slam' || ev.type === 'abyss_resist');
+    const collisions = res.events.filter((ev) => ev.type === 'collision');
+    const blocks = res.events.filter((ev) => ev.type === 'block');
+
+    return {
+      action,
+      nextState: res.state,
+      events: res.events,
+      playerPhaseCount: res.playerPhaseCount,
+      postPlayerEnemySnapshot: res.postPlayerEnemySnapshot,
+      damageTakenByPlayer: res.summary.damageTakenByPlayer,
+      killsThisTurn: res.summary.killsThisTurn,
+      friendlyFireHits,
+      abyssDrops,
+      slams,
+      collisions,
+      blocks,
+      floorCleared: res.summary.floorCleared,
+    };
+  }
+
+  function chooseRelic(state, relicId) {
+    if (state.phase !== 'relic_choice' || !state.pendingRelics.includes(relicId)) {
+      return state;
+    }
+    const next = cloneState(state);
+    next.relics.push(relicId);
+    if (relicId === 'crimson_edge') {
+      next.player.maxHp += 1;
+      next.player.hp = Math.min(next.player.maxHp, next.player.hp + 1);
+    }
+    return generateFloorState(next, next.floor + 1, next.seed);
+  }
+
+  function rerollRelics(state) {
+    if (state.phase !== 'relic_choice') return null;
+    const cost = state.rerollCost || 18;
+    if ((state.gold || 0) < cost) return null;
+    const owned = new Set(state.relics);
+    const available = RELICS.filter((r) => !owned.has(r.id));
+    if (available.length <= 3) return null;
+
+    const next = cloneState(state);
+    next.gold -= cost;
+    next.rerollCost = cost + 8;
+    const prevKey = (state.pendingRelics || []).join(',');
+    let fresh = pickRelicChoices(next, next.rerollCost);
+    for (let s = 1; s <= 6 && fresh.join(',') === prevKey; s++) {
+      fresh = pickRelicChoices(next, next.rerollCost + s * 17);
+    }
+    next.pendingRelics = fresh;
+    return next;
+  }
+
+  function healInShop(state) {
+    if (state.phase !== 'relic_choice') return null;
+    const cost = 20;
+    if ((state.gold || 0) < cost || state.player.hp >= state.player.maxHp) return null;
+    const next = cloneState(state);
+    next.gold -= cost;
+    next.player.hp = Math.min(next.player.maxHp, next.player.hp + 1);
+    return next;
+  }
+
+  function buyAlly(state, allyType) {
+    if (state.phase !== 'relic_choice') return null;
+    const spec = ALLY_TYPES[allyType];
+    if (!spec) return null;
+    const roster = state.allyRoster || [];
+    if (roster.length >= 2) return null;
+    if ((state.gold || 0) < spec.cost) return null;
+    const next = cloneState(state);
+    next.gold -= spec.cost;
+    next.allyRoster = [...roster, allyType];
+    return next;
+  }
+
+  function continueEndless(state) {
+    if (state.phase !== 'victory') return state;
+    const next = cloneState(state);
+    next.endless = true;
+    const choices = pickRelicChoices(next);
+    if (choices.length > 0) {
+      next.phase = 'relic_choice';
+      next.pendingRelics = choices;
+      return next;
+    }
+    return generateFloorState(next, next.floor + 1, next.seed);
+  }
+
+  function undoTurn(state) {
+    if (state.phase !== 'player' || state.undoLeft <= 0 || !state.undoSnapshot) {
+      return null;
+    }
+    const restored = cloneState(state.undoSnapshot);
+    restored.undoLeft = Math.max(0, state.undoLeft - 1);
+    restored.undoSnapshot = null;
+    return restored;
+  }
+
+  // Deterministic Tactical Advisor — evaluates every legal move via exact engine simulation.
+  // Serves both as instant offline strategist AND verified action grounding for DeepSeek AI!
+  function recommendBestAction(state) {
+    const actions = getValidPlayerActions(state);
+    if (actions.length === 0) return { best: null, ranked: [] };
+
+    const startEnemyHp = state.enemies.reduce((s, e) => s + Math.max(0, e.hp), 0);
+    const cols = ['一', '二', '三', '四', '五', '六'];
+    const rows = ['甲', '乙', '丙', '丁', '戊', '己'];
+
+    const scored = actions
+      .map((act, idx) => {
+        const sim = simulatePlayerAction(state, act);
+        if (!sim) return null;
+        const endEnemyHp = sim.nextState.enemies.reduce((s, e) => s + Math.max(0, e.hp), 0);
+        const dmgDealt = Math.max(0, startEnemyHp - endEnemyHp);
+        const abyssKills = sim.abyssDrops.filter((e) => e.targetId !== 'player').length;
+
+        let score = 0;
+        if (sim.floorCleared) score += 600;
+        if (sim.nextState.player.hp <= 0) score -= 1200;
+        score -= sim.damageTakenByPlayer * 240;
+        score += sim.killsThisTurn * 120;
+        score += sim.friendlyFireHits.length * 75;
+        score += abyssKills * 65;
+        score += (sim.slams.length + sim.collisions.length) * 40;
+        score += dmgDealt * 22;
+        score += sim.blocks.length * 14;
+        if (act.type === 'strike' || act.type === 'pulse' || act.type === 'dash') score += 8;
+        if (act.type === 'guard' && sim.blocks.length === 0) score -= 12;
+
+        const coord = `(${cols[act.x]}·${rows[act.y]})`;
+        let label = '';
+        if (act.type === 'move') label = `步移至 ${coord}`;
+        else if (act.type === 'strike') {
+          const t = state.enemies.find((e) => e.id === act.targetId);
+          label = `挥斩 ${coord}「${t ? t.name : '敌'}」`;
+        } else if (act.type === 'dash') label = `疾闪穿刺至 ${coord}`;
+        else if (act.type === 'pulse') label = `原地发动「震掌」`;
+        else label = `原地「静守」蓄盾`;
+
+        const traits = [];
+        if (sim.floorCleared) traits.push('一击清阵');
+        if (abyssKills > 0) traits.push(`推落墨渊×${abyssKills}`);
+        if (sim.friendlyFireHits.length > 0) traits.push(`诱敌误伤×${sim.friendlyFireHits.length}`);
+        if (sim.slams.length + sim.collisions.length > 0) traits.push('撞击增伤');
+        if (sim.killsThisTurn > 0) traits.push(`斩杀 ${sim.killsThisTurn} 敌`);
+        if (sim.damageTakenByPlayer === 0) traits.push(sim.blocks.length > 0 ? '格挡无伤' : '全程无伤');
+        else traits.push(`自身受击 -${sim.damageTakenByPlayer}`);
+
+        return {
+          index: idx,
+          action: act,
+          label,
+          score,
+          dmgDealt,
+          kills: sim.killsThisTurn,
+          damageTaken: sim.damageTakenByPlayer,
+          floorCleared: sim.floorCleared,
+          reason: traits.join(' · '),
+        };
+      })
+      .filter(Boolean)
+      .sort((a, b) => b.score - a.score);
+
+    return { best: scored[0] || null, ranked: scored };
+  }
+
+  return {
+    createRng,
+    inBounds,
+    manhattan,
+    cloneState,
+    hasRelic,
+    getActiveSynergies,
+    getSlamDamage,
+    getPushDistance,
+    getDashMaxCooldown,
+    getPulseMaxCooldown,
+    getLivingEnemies,
+    getLivingAllies,
+    getUnitAt,
+    getAttackImpact,
+    areAllFloorsConnected,
+    getDailySeed,
+    createGame,
+    createPuzzleGame,
+    createCustomArenaGame,
+    generateFloorState,
+    getValidPlayerActions,
+    executeTurn,
+    simulatePlayerAction,
+    chooseRelic,
+    rerollRelics,
+    healInShop,
+    buyAlly,
+    continueEndless,
+    undoTurn,
+    recommendBestAction,
+  };
+});
