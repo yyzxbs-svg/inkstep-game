@@ -894,7 +894,13 @@
 
       if (isBoss) {
         this.audio.playPulse(0);
+        if (typeof this.audio.playEnemyVoice === 'function') {
+          this.audio.playEnemyVoice('boss', 'intro', { force: true });
+        }
         this.triggerShake(7, 0.22);
+      } else if (st.floor === 1 && typeof this.audio.playHeroVoice === 'function') {
+        const hero = E.getHeroSpec(st);
+        this.audio.playHeroVoice(hero.id, 'select', { chance: 0.95 });
       }
 
       // Drop pieces onto the board one by one with crisp Yunzi Go-stone placement clacks!
@@ -954,9 +960,12 @@
       };
 
       if (typeof this.audio.playUltimate === 'function') {
-        this.audio.playUltimate(pan);
+        this.audio.playUltimate(hero.id, pan);
       } else if (typeof this.audio.playEmpoweredStrike === 'function') {
         this.audio.playEmpoweredStrike(pan);
+      }
+      if (typeof this.audio.playHeroVoice === 'function') {
+        this.audio.playHeroVoice(hero.id, isUltimate ? 'ult' : 'skill', { pan, force: true });
       }
 
       // Wait until the full-screen mega-slash impact beat (~48% of cut-in)
@@ -1005,6 +1014,8 @@
 
       // Count remaining living enemies in displayState so we detect the final clearing blow accurately
       const countLivingEnemies = () => this.displayState.enemies.filter((e) => e.hp > 0).length;
+      const heroSpec = E.getHeroSpec(this.displayState);
+      const heroId = heroSpec ? heroSpec.id : 'ink_blade';
 
       this._setActingUnit('player');
 
@@ -1077,6 +1088,9 @@
             this.triggerCameraKick(ev.fromX, ev.fromY, ev.toX, ev.toY, 5.5);
             this.triggerHitstop(0.036);
             this.audio.playStrike(pan);
+            if (typeof this.audio.playHeroVoice === 'function') {
+              this.audio.playHeroVoice(heroId, 'atk', { pan, chance: 0.68 });
+            }
             this.spawnParticles(ev.toX, ev.toY, 12, PALETTE.vermilionBright, 175, [2.2, 4.8], 34, 'spark');
             this.spawnParticles(ev.toX, ev.toY, 7, '#1F1B18', 115, [2.4, 4.8], 28, 'ink');
             await this._wait(195);
@@ -1093,6 +1107,9 @@
           this.spawnRipple(ev.toX, ev.toY, this.tw * 0.95, '#7AF0CE', 4, 3.2);
           this.triggerCameraKick(ev.fromX, ev.fromY, ev.toX, ev.toY, 7);
           this.audio.playDash(pan);
+          if (typeof this.audio.playHeroVoice === 'function') {
+            this.audio.playHeroVoice(heroId, 'skill', { pan, chance: 0.9 });
+          }
           this.spawnParticles(ev.toX, ev.toY, 12, '#7AF0CE', 160, [2.0, 4.4], 20, 'spark');
           this.spawnParticles(ev.toX, ev.toY, 9, PALETTE.inkDeep, 120, [2.2, 5.0], 18, 'ink');
           await this._wait(230);
@@ -1101,6 +1118,9 @@
           const pan = this._tilePan(ev.toX, ev.toY);
           const target = this._findDisplayUnit(ev.targetId);
           this.audio.playSynergy(pan);
+          if (typeof this.audio.playHeroVoice === 'function') {
+            this.audio.playHeroVoice(heroId, 'skill', { pan, chance: 0.95 });
+          }
           this.spawnDecal(ev.fromX, ev.fromY, 'rune', '#82F2FF', 0.65, 2.0);
           this.spawnDecal(ev.toX, ev.toY, 'rune', '#82F2FF', 0.65, 2.0);
           this.spawnEnergyTether(ev.fromX, ev.fromY, ev.toX, ev.toY, '#82F2FF', 0.36);
@@ -1123,6 +1143,9 @@
           this._setActingUnit('player');
           const pan = this._tilePan(ev.x, ev.y);
           this.audio.playSynergy(pan);
+          if (typeof this.audio.playHeroVoice === 'function') {
+            this.audio.playHeroVoice(heroId, 'skill', { pan, chance: 0.95 });
+          }
           this.spawnDecal(ev.x, ev.y, 'rune', '#82F2FF', 0.9, 2.2);
           this.spawnRipple(ev.x, ev.y, this.tw * 2.2, '#82F2FF', 10, 4.5);
           for (const tid of ev.targetIds || []) {
@@ -1142,6 +1165,9 @@
           this.displayState.player.y = ev.toY;
           this._animateUnitSlide('player', ev.toX, ev.toY, 0.26 * this.paceScale, 68);
           this.audio.playDash(pan);
+          if (typeof this.audio.playHeroVoice === 'function') {
+            this.audio.playHeroVoice(heroId, 'skill', { pan, chance: 0.9 });
+          }
           await this._wait(220);
           this.audio.playPulse(pan);
           this.triggerShake(9, 0.22);
@@ -1157,6 +1183,9 @@
           this._setActingUnit('player');
           const pan = this._tilePan(ev.x, ev.y);
           this.audio.playExplosion(pan);
+          if (typeof this.audio.playHeroVoice === 'function') {
+            this.audio.playHeroVoice(heroId, 'skill', { pan, chance: 0.95 });
+          }
           this.triggerShake(10, 0.24);
           this.triggerHitstop(0.056);
           this.triggerScreenFlash('#FF7B3A', 0.24, 0.18, 'vignette');
@@ -1194,7 +1223,8 @@
           await this._wait(180);
         } else if (ev.type === 'thunder_strike') {
           const pan = this._tilePan(ev.x, ev.y);
-          this.audio.playPulse(pan);
+          if (typeof this.audio.playThunder === 'function') this.audio.playThunder(pan);
+          else this.audio.playPulse(pan);
           this.spawnLightning(ev.x, ev.y, '#FFE88A');
           this.triggerShake(8, 0.18);
           this.triggerHitstop(0.048);
@@ -1212,6 +1242,9 @@
           this._setActingUnit('player');
           const pan = this._tilePan(ev.x, ev.y);
           this.audio.playPulse(pan);
+          if (typeof this.audio.playHeroVoice === 'function') {
+            this.audio.playHeroVoice(heroId, 'skill', { pan, chance: 0.9 });
+          }
           this.triggerShake(8.2, 0.22);
           this.triggerHitstop(0.05);
           this.triggerScreenFlash('#F5E6C8', 0.16, 0.14, 'full');
@@ -1304,6 +1337,9 @@
             });
           } else {
             this.audio.playAbyss(pan);
+            if (u && ev.targetId !== 'player' && typeof this.audio.playEnemyVoice === 'function') {
+              this.audio.playEnemyVoice(u.type, 'die', { pan, chance: 0.72 });
+            }
             this.triggerHitstop(0.055);
             this.spawnGeyser(ev.x, ev.y, '#19474C', '#E4FAF6');
             this.spawnRipple(ev.x, ev.y, this.tw * 1.35, '#DDF4F0', -2, 4.5);
@@ -1339,6 +1375,9 @@
           }
           if (ev.targetId === 'player') {
             this.audio.playPlayerHit(pan);
+            if (typeof this.audio.playHeroVoice === 'function') {
+              this.audio.playHeroVoice(heroId, 'hit', { pan, chance: 0.72 });
+            }
             this.triggerShake(9, 0.22);
             this.triggerHitstop(0.052);
             this.triggerScreenFlash('#D83828', 0.32, 0.22, 'vignette');
@@ -1379,9 +1418,15 @@
             this.spawnDecal(ev.x, ev.y, 'ink', 'rgba(22, 18, 16, 0.5)', 0.68, 3.4);
             this.spawnParticles(ev.x, ev.y, 14, cutSpec.accent, 115, [2.4, 4.8], 36, 'soul');
             if (ev.friendlyFire) this.spawnPopup(ev.x, ev.y, '诱杀!', PALETTE.goldBright, 1.34, 104);
+            if (isBossKill && typeof this.audio.playEnemyVoice === 'function') {
+              this.audio.playEnemyVoice('boss', 'die', { pan, force: true });
+            }
             await this.playStarRailCutIn({ ...cutSpec, gx: ev.x, gy: ev.y, pan });
           } else {
             this.audio.playKill(killCombo - 1, pan);
+            if (u && ev.targetId !== 'player' && typeof this.audio.playEnemyVoice === 'function') {
+              this.audio.playEnemyVoice(u.type, 'die', { pan, force: isBossKill, chance: isBossKill ? 1.0 : 0.58 });
+            }
             this.triggerHitstop(0.06);
             this.triggerScreenFlash(ev.friendlyFire ? '#FFEAA8' : '#F8F2E4', 0.16, 0.13, 'full');
             this.spawnStarburst(ev.x, ev.y, ev.friendlyFire ? '#FFF1B2' : '#FFF8EA', 46, 8, 38);
@@ -1398,8 +1443,13 @@
         } else if (ev.type === 'enemy_attack') {
           this._setActingUnit(ev.enemyId);
           const pan = this._tilePan(ev.fromX, ev.fromY);
+          const attacker = this._findDisplayUnit(ev.enemyId);
           // Clear pre-attack telegraph anticipation so player sees WHO is attacking WHERE!
           this.activeTelegraphFlash = { tiles: ev.tiles, alpha: 1 };
+          if (attacker && typeof this.audio.playEnemyVoice === 'function') {
+            const mustSpeak = attacker.type === 'boss' || attacker.type === 'cinder';
+            this.audio.playEnemyVoice(attacker.type, 'atk', { pan, force: mustSpeak, chance: mustSpeak ? 1.0 : 0.65 });
+          }
           await this._wait(200);
 
           if (ev.pattern === 'detonate') {
@@ -1414,7 +1464,11 @@
             this.spawnParticles(ev.fromX, ev.fromY, 26, '#FF7D3B', 240, [2.6, 5.8], 30, 'spark');
             this.spawnParticles(ev.fromX, ev.fromY, 14, '#594D46', 180, [3.4, 6.8], 24, 'shard');
           } else {
-            this.audio.playEnemyAttack(pan);
+            if (ev.pattern === 'ray' && typeof this.audio.playAllyBow === 'function') {
+              this.audio.playAllyBow(pan);
+            } else {
+              this.audio.playEnemyAttack(pan);
+            }
             this._animateUnitBump(ev.enemyId, ev.dx || 0, ev.dy || 0);
             if (ev.tiles.length > 0) {
               const last = ev.tiles[ev.tiles.length - 1];
@@ -1445,6 +1499,9 @@
         } else if (ev.type === 'ally_attack') {
           this._setActingUnit(ev.allyId);
           const pan = this._tilePan(ev.toX, ev.toY);
+          if (typeof this.audio.playEnemyVoice === 'function') {
+            this.audio.playEnemyVoice('ally', 'atk', { pan, chance: 0.55 });
+          }
           await this._wait(110);
           this._animateUnitBump(ev.allyId, ev.dx || 0, ev.dy || 0);
           if (ev.pattern === 'ray') {
@@ -1496,9 +1553,15 @@
           await this._wait(180);
         } else if (ev.type === 'floor_clear') {
           this.audio.playFloorClear();
+          if (typeof this.audio.playHeroVoice === 'function') {
+            this.audio.playHeroVoice(heroId, 'win', { chance: 0.85 });
+          }
           await this._wait(360);
         } else if (ev.type === 'victory') {
           this.audio.playVictory();
+          if (typeof this.audio.playHeroVoice === 'function') {
+            this.audio.playHeroVoice(heroId, 'win', { force: true });
+          }
           await this._wait(400);
         } else if (ev.type === 'defeat') {
           this.audio.playDefeat();

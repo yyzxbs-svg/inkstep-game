@@ -20,8 +20,13 @@
     move: 'assets/audio/sfx/sfx_move',
     enemy_move: 'assets/audio/sfx/sfx_enemy_move',
     strike: 'assets/audio/sfx/sfx_strike',
+    strike_2: 'assets/audio/sfx/sfx_strike_2',
+    strike_3: 'assets/audio/sfx/sfx_strike_3',
     strike_empowered: 'assets/audio/sfx/sfx_strike_empowered',
     ultimate: 'assets/audio/sfx/sfx_ultimate',
+    ult_ink: 'assets/audio/sfx/sfx_ult_ink',
+    ult_frost: 'assets/audio/sfx/sfx_ult_frost',
+    ult_ember: 'assets/audio/sfx/sfx_ult_ember',
     dash: 'assets/audio/sfx/sfx_dash',
     pulse: 'assets/audio/sfx/sfx_pulse',
     slam: 'assets/audio/sfx/sfx_slam',
@@ -35,7 +40,50 @@
     player_hit: 'assets/audio/sfx/sfx_player_hit',
     synergy: 'assets/audio/sfx/sfx_synergy',
     ally_bow: 'assets/audio/sfx/sfx_ally_bow',
+    thunder: 'assets/audio/sfx/sfx_thunder',
   });
+
+  const VOICE_MANIFEST = Object.freeze({
+    vo_ink_select: 'assets/audio/voice/vo_ink_select',
+    vo_ink_atk1: 'assets/audio/voice/vo_ink_atk1',
+    vo_ink_atk2: 'assets/audio/voice/vo_ink_atk2',
+    vo_ink_skill: 'assets/audio/voice/vo_ink_skill',
+    vo_ink_ult: 'assets/audio/voice/vo_ink_ult',
+    vo_ink_hit: 'assets/audio/voice/vo_ink_hit',
+    vo_ink_win: 'assets/audio/voice/vo_ink_win',
+    vo_frost_select: 'assets/audio/voice/vo_frost_select',
+    vo_frost_atk1: 'assets/audio/voice/vo_frost_atk1',
+    vo_frost_atk2: 'assets/audio/voice/vo_frost_atk2',
+    vo_frost_skill: 'assets/audio/voice/vo_frost_skill',
+    vo_frost_ult: 'assets/audio/voice/vo_frost_ult',
+    vo_frost_hit: 'assets/audio/voice/vo_frost_hit',
+    vo_frost_win: 'assets/audio/voice/vo_frost_win',
+    vo_ember_select: 'assets/audio/voice/vo_ember_select',
+    vo_ember_atk1: 'assets/audio/voice/vo_ember_atk1',
+    vo_ember_atk2: 'assets/audio/voice/vo_ember_atk2',
+    vo_ember_skill: 'assets/audio/voice/vo_ember_skill',
+    vo_ember_ult: 'assets/audio/voice/vo_ember_ult',
+    vo_ember_hit: 'assets/audio/voice/vo_ember_hit',
+    vo_ember_win: 'assets/audio/voice/vo_ember_win',
+    vo_mob_striker_atk: 'assets/audio/voice/vo_mob_striker_atk',
+    vo_mob_striker_die: 'assets/audio/voice/vo_mob_striker_die',
+    vo_mob_archer_atk: 'assets/audio/voice/vo_mob_archer_atk',
+    vo_mob_archer_die: 'assets/audio/voice/vo_mob_archer_die',
+    vo_mob_brute_atk: 'assets/audio/voice/vo_mob_brute_atk',
+    vo_mob_brute_die: 'assets/audio/voice/vo_mob_brute_die',
+    vo_mob_cinder_atk: 'assets/audio/voice/vo_mob_cinder_atk',
+    vo_boss_intro: 'assets/audio/voice/vo_boss_intro',
+    vo_boss_atk: 'assets/audio/voice/vo_boss_atk',
+    vo_boss_die: 'assets/audio/voice/vo_boss_die',
+    vo_ally_atk: 'assets/audio/voice/vo_ally_atk',
+  });
+
+  const STRIKE_VARIANTS = ['strike', 'strike_2', 'strike_3'];
+  const HERO_VOICE_PREFIX = {
+    ink_blade: 'ink',
+    frost_guqin: 'frost',
+    ember_artificer: 'ember',
+  };
 
   const BGM_TRACKS = Object.freeze({
     sanctuary: {
@@ -70,12 +118,19 @@
       this.muted = false;
       this.musicMuted = false;
 
-      // Clean Master SFX bus & decoded sample cache
+      // Clean Master SFX & Voice buses + decoded sample caches
       this.sfxBusIn = null;
+      this.voiceBusIn = null;
       this.sfxBuffers = new Map();
+      this.voiceBuffers = new Map();
+      this.strikeIndex = 0;
+      this.heroAtkVoiceIdx = 0;
+      this.activeVoices = new Map();
+      this.lastVoiceAt = { hero: 0, mob: 0 };
       // Direct file opens in Chromium have opaque origins. Local media can
       // play through HTMLAudioElement, but fetch and Web Audio cannot read it.
       this.localClips = typeof location !== 'undefined' && location.protocol === 'file:' ? new Map() : null;
+      this.localVoiceClips = typeof location !== 'undefined' && location.protocol === 'file:' ? new Map() : null;
       this.sfxLoadStarted = false;
       this.preferOgg = null;
 
@@ -203,6 +258,23 @@
       } catch (_) {}
 
       this.sfxBusIn = input;
+
+      // Dedicated Voice Bus: clean vocal clarity without muddy reverb overlap
+      const voiceIn = ctx.createGain();
+      voiceIn.gain.value = 1.05;
+      const voiceHp = ctx.createBiquadFilter();
+      voiceHp.type = 'highpass';
+      voiceHp.frequency.value = 95;
+      const voiceComp = ctx.createDynamicsCompressor();
+      voiceComp.threshold.value = -10;
+      voiceComp.knee.value = 14;
+      voiceComp.ratio.value = 3.2;
+      voiceComp.attack.value = 0.005;
+      voiceComp.release.value = 0.1;
+      voiceIn.connect(voiceHp);
+      voiceHp.connect(voiceComp);
+      voiceComp.connect(ctx.destination);
+      this.voiceBusIn = voiceIn;
     }
 
     preloadSfx() {
@@ -212,22 +284,27 @@
       this.sfxLoadStarted = true;
       const ext = this._canPlayOgg() ? '.ogg' : '.mp3';
 
-      for (const [id, basePath] of Object.entries(SFX_MANIFEST)) {
-        const url = basePath + ext;
-        if (this.localClips) {
-          const clip = new Audio(url);
-          clip.preload = 'auto';
-          this.localClips.set(id, clip);
-          continue;
+      const loadBank = (manifest, bufferMap, localMap) => {
+        for (const [id, basePath] of Object.entries(manifest)) {
+          const url = basePath + ext;
+          if (localMap) {
+            const clip = new Audio(url);
+            clip.preload = 'auto';
+            localMap.set(id, clip);
+            continue;
+          }
+          fetch(url)
+            .then((res) => (res.ok ? res.arrayBuffer() : null))
+            .then((ab) => (ab ? ctx.decodeAudioData(ab.slice(0)) : null))
+            .then((decoded) => {
+              if (decoded) bufferMap.set(id, decoded);
+            })
+            .catch(() => {});
         }
-        fetch(url)
-          .then((res) => (res.ok ? res.arrayBuffer() : null))
-          .then((ab) => (ab ? ctx.decodeAudioData(ab.slice(0)) : null))
-          .then((decoded) => {
-            if (decoded) this.sfxBuffers.set(id, decoded);
-          })
-          .catch(() => {});
-      }
+      };
+
+      loadBank(SFX_MANIFEST, this.sfxBuffers, this.localClips);
+      loadBank(VOICE_MANIFEST, this.voiceBuffers, this.localVoiceClips);
     }
 
     ensureContext() {
@@ -566,25 +643,238 @@
       this._tone(138, 76, 0.05, 'sine', 0.06);
     }
 
+    _stopVoiceChannel(channel) {
+      const prev = this.activeVoices.get(channel);
+      if (!prev) return;
+      this.activeVoices.delete(channel);
+      try {
+        if (prev.el) {
+          prev.el.pause();
+          prev.el.currentTime = 0;
+        } else if (prev.src && prev.gain && this.ctx) {
+          const now = this.ctx.currentTime;
+          prev.gain.gain.cancelScheduledValues(now);
+          prev.gain.gain.setValueAtTime(Math.max(0.0001, prev.gain.gain.value), now);
+          prev.gain.gain.linearRampToValueAtTime(0.0001, now + 0.04);
+          prev.src.stop(now + 0.05);
+        }
+      } catch (_) {}
+    }
+
+    _playVoiceClip(id, { channel = 'hero', priority = 1, gain = 0.88, pan = 0, force = false, cooldownMs = 520, duckDepth = 0.72, duckHold = 0.45 } = {}) {
+      if (this.muted || !VOICE_MANIFEST[id]) return false;
+      const ctx = this.ensureContext();
+      if (!ctx) return false;
+
+      const nowMs = Date.now();
+      const prev = this.activeVoices.get(channel);
+      const isPlaying = prev && nowMs < prev.endsAt;
+
+      if (!force) {
+        if (isPlaying && prev.priority >= priority) return false;
+        if (nowMs - (this.lastVoiceAt[channel] || 0) < cooldownMs && (!prev || prev.priority >= priority)) return false;
+      }
+
+      this._stopVoiceChannel(channel);
+      if (priority >= 4) {
+        this._stopVoiceChannel('mob');
+      }
+      this.lastVoiceAt[channel] = nowMs;
+
+      if (duckDepth < 0.99) {
+        this.duckBgm(duckDepth, duckHold, 0.36);
+      }
+
+      const local = this.localVoiceClips?.get(id);
+      if (local && !local.error) {
+        const clip = local.cloneNode();
+        clip.currentTime = 0;
+        clip.volume = Math.min(1, gain);
+        const estMs = Math.max(700, (local.duration && isFinite(local.duration) ? local.duration * 1000 : 1200));
+        this.activeVoices.set(channel, { el: clip, priority, endsAt: nowMs + estMs });
+        clip.play().catch(() => {});
+        return true;
+      }
+
+      const buf = this.voiceBuffers.get(id);
+      if (!buf) {
+        // Fallback: if audio buffer is still decoding (e.g. very first click), play once via HTMLAudioElement!
+        if (typeof Audio !== 'undefined') {
+          try {
+            const ext = this._canPlayOgg() ? '.ogg' : '.mp3';
+            const el = new Audio(VOICE_MANIFEST[id] + ext);
+            el.volume = Math.min(1, gain);
+            this.activeVoices.set(channel, { el, priority, endsAt: nowMs + 1300 });
+            el.play().catch(() => {});
+            return true;
+          } catch (_) {}
+        }
+        return false;
+      }
+
+      const now = ctx.currentTime;
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(gain, now);
+
+      const dest = this.voiceBusIn || ctx.destination;
+      if (pan && typeof ctx.createStereoPanner === 'function') {
+        const panner = ctx.createStereoPanner();
+        panner.pan.setValueAtTime(Math.max(-0.45, Math.min(0.45, pan * 0.7)), now);
+        src.connect(g);
+        g.connect(panner);
+        panner.connect(dest);
+      } else {
+        src.connect(g);
+        g.connect(dest);
+      }
+
+      const durMs = Math.ceil((buf.duration || 1.0) * 1000);
+      this.activeVoices.set(channel, { src, gain: g, priority, endsAt: nowMs + durMs });
+      src.onended = () => {
+        const cur = this.activeVoices.get(channel);
+        if (cur && cur.src === src) this.activeVoices.delete(channel);
+      };
+      src.start(now);
+      return true;
+    }
+
+    playHeroVoice(heroId, cue, { pan = 0, force = false, chance = 1.0 } = {}) {
+      if (this.muted) return false;
+      if (!force && chance < 1.0 && Math.random() > chance) return false;
+      const prefix = HERO_VOICE_PREFIX[heroId] || 'ink';
+      let clipId = null;
+      let priority = 1;
+      let gain = 0.86;
+      let cooldownMs = 620;
+      let duckDepth = 0.82;
+      let duckHold = 0.35;
+
+      if (cue === 'select') {
+        clipId = `vo_${prefix}_select`;
+        priority = 3;
+        gain = 0.92;
+        cooldownMs = 200;
+        duckDepth = 0.65;
+        duckHold = 0.8;
+      } else if (cue === 'atk') {
+        this.heroAtkVoiceIdx = (this.heroAtkVoiceIdx + 1) % 2;
+        clipId = `vo_${prefix}_atk${this.heroAtkVoiceIdx + 1}`;
+        priority = 1;
+        gain = 0.84;
+        cooldownMs = 650;
+      } else if (cue === 'skill') {
+        clipId = `vo_${prefix}_skill`;
+        priority = 2;
+        gain = 0.9;
+        cooldownMs = 450;
+        duckDepth = 0.72;
+        duckHold = 0.5;
+      } else if (cue === 'ult') {
+        clipId = `vo_${prefix}_ult`;
+        priority = 4;
+        gain = 1.0;
+        cooldownMs = 0;
+        duckDepth = 0.38;
+        duckHold = 1.25;
+      } else if (cue === 'hit') {
+        clipId = `vo_${prefix}_hit`;
+        priority = 2;
+        gain = 0.88;
+        cooldownMs = 800;
+      } else if (cue === 'win') {
+        clipId = `vo_${prefix}_win`;
+        priority = 3;
+        gain = 0.92;
+        cooldownMs = 300;
+        duckDepth = 0.62;
+        duckHold = 0.85;
+      }
+      if (!clipId) return false;
+      return this._playVoiceClip(clipId, { channel: 'hero', priority, gain, pan, force, cooldownMs, duckDepth, duckHold });
+    }
+
+    playEnemyVoice(enemyType, cue, { pan = 0, force = false, chance = 1.0 } = {}) {
+      if (this.muted) return false;
+      if (!force && chance < 1.0 && Math.random() > chance) return false;
+      let clipId = null;
+      let priority = 1;
+      let gain = 0.82;
+      let channel = 'mob';
+      let cooldownMs = 560;
+      let duckDepth = 0.88;
+      let duckHold = 0.35;
+
+      if (enemyType === 'boss') {
+        clipId = cue === 'intro' ? 'vo_boss_intro' : cue === 'die' ? 'vo_boss_die' : 'vo_boss_atk';
+        priority = cue === 'intro' || cue === 'die' ? 4 : 3;
+        gain = 0.98;
+        cooldownMs = 250;
+        duckDepth = cue === 'atk' ? 0.68 : 0.45;
+        duckHold = cue === 'atk' ? 0.45 : 1.2;
+      } else if (enemyType === 'ally') {
+        clipId = 'vo_ally_atk';
+        priority = 1;
+        gain = 0.78;
+        cooldownMs = 750;
+      } else if (enemyType === 'cinder') {
+        if (cue !== 'atk') return false;
+        clipId = 'vo_mob_cinder_atk';
+        priority = 3;
+        gain = 0.92;
+        cooldownMs = 300;
+        duckDepth = 0.65;
+        duckHold = 0.75;
+      } else if (enemyType === 'brute' || enemyType === 'archer' || enemyType === 'striker') {
+        clipId = `vo_mob_${enemyType}_${cue === 'die' ? 'die' : 'atk'}`;
+        priority = cue === 'die' ? 1 : 2;
+        gain = enemyType === 'brute' ? 0.9 : 0.8;
+      }
+      if (!clipId) return false;
+      return this._playVoiceClip(clipId, { channel, priority, gain, pan, force, cooldownMs, duckDepth, duckHold });
+    }
+
     playStrike(pan = 0) {
-      this.duckBgm(0.8, 0.05, 0.16);
-      if (this._playSample('strike', { gain: 0.72, jitter: 0.045, pan })) return;
+      this.duckBgm(0.76, 0.06, 0.18);
+      const variant = STRIKE_VARIANTS[this.strikeIndex % STRIKE_VARIANTS.length];
+      this.strikeIndex++;
+      if (this._playSample(variant, { gain: 0.84, jitter: 0.045, pan })) return;
+      if (this._playSample('strike', { gain: 0.84, jitter: 0.045, pan })) return;
       this._tone(185, 68, 0.12, 'sine', 0.18);
       this._tone(587.33, 587.33, 0.14, 'triangle', 0.06, 0.015);
     }
 
     playEmpoweredStrike(pan = 0) {
-      this.duckBgm(0.56, 0.14, 0.3);
-      if (this._playSample('strike_empowered', { gain: 0.86, jitter: 0.02, pan })) return;
+      this.duckBgm(0.52, 0.16, 0.32);
+      if (this._playSample('strike_empowered', { gain: 0.94, jitter: 0.025, pan })) return;
       this.playStrike(pan);
       this.playFriendlyFire(pan);
     }
 
-    // Full-Screen Honkai: Star Rail Finisher Cut-In (Guzheng sweep -> Temple War Drum + Bronze Bell!)
-    playUltimate(pan = 0) {
-      this.duckBgm(0.45, 0.45, 0.42);
-      if (this._playSample('ultimate', { gain: 0.9, jitter: 0.015, pan })) return;
+    // Hero-specific Full-Screen Ultimate Finisher SFX (Ink Blade / Frost Guqin / Ember Artificer)
+    playUltimate(panOrHero = 0, maybePan = 0) {
+      let heroId = null;
+      let pan = 0;
+      if (typeof panOrHero === 'string') {
+        heroId = panOrHero;
+        pan = typeof maybePan === 'number' ? maybePan : 0;
+      } else {
+        pan = typeof panOrHero === 'number' ? panOrHero : 0;
+      }
+      const key =
+        heroId === 'frost_guqin' ? 'ult_frost' : heroId === 'ember_artificer' ? 'ult_ember' : 'ult_ink';
+      this.duckBgm(0.38, 0.65, 0.45);
+      if (this._playSample(key, { gain: 0.96, jitter: 0.015, pan })) return;
+      if (this._playSample('ultimate', { gain: 0.96, jitter: 0.015, pan })) return;
       this.playEmpoweredStrike(pan);
+    }
+
+    playThunder(pan = 0) {
+      this.duckBgm(0.55, 0.14, 0.3);
+      if (this._playSample('thunder', { gain: 0.9, jitter: 0.03, pan })) return;
+      this.playPulse(pan);
     }
 
     playDash(pan = 0) {
@@ -701,5 +991,5 @@
     }
   }
 
-  return { SoundEngine, BGM_TRACKS, SFX_MANIFEST };
+  return { SoundEngine, BGM_TRACKS, SFX_MANIFEST, VOICE_MANIFEST };
 });

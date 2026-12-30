@@ -1206,6 +1206,9 @@
         selectedHeroId = btn.getAttribute('data-hero');
         try { localStorage.setItem('inkstep_hero_v2', selectedHeroId); } catch (_) {}
         audio.playGuard();
+        if (typeof audio.playHeroVoice === 'function') {
+          audio.playHeroVoice(selectedHeroId, 'select', { force: true });
+        }
         syncLobbyHeroVisual();
         showHeroPickerModal();
       });
