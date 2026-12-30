@@ -20,7 +20,7 @@
           <span class="profile-avatar"><img id="lobbyHeroAvatar" src="assets/sprites/hero.png" alt="" /></span>
           <span class="profile-meta">
             <span id="lobbyHeroTag">墨剑客</span>
-            <small>INKSTEP <i>2.0</i></small>
+            <small>INKSTEP <i>3.0</i></small>
           </span>
         </button>
         <div class="lobby-top-actions">
@@ -166,6 +166,8 @@
         </div>
       </header>
 
+      <div class="move-seal hidden" id="moveSeal" role="status" aria-atomic="true"></div>
+
       <!-- Floating Tactical Preview Toast (Just Above Bottom Combat Dock) -->
       <div class="hud-toast-slot">
         <div class="hover-toast idle" id="readoutBar" aria-live="polite">
@@ -189,11 +191,17 @@
 
         <div class="codex-pane" id="paneRules" role="tabpanel">
           <ul class="codex-rules">
-            <li><strong>竖屏直操</strong>：按住主角拖拽到邻格步移/挥斩，或直线长拖 2–4 格直接发动<strong>疾闪</strong>；触屏轻点一次预览推演，再点确认。</li>
-            <li><strong>撞击增伤</strong>：击退撞墙/石灯柱 +1 伤；敌敌相撞双方各 +1 伤。</li>
-            <li><strong>坠渊必杀</strong>：普通敌人推入深潭立刻斩杀（墨王霸体改为 2 伤）。</li>
-            <li><strong>移位诱伤</strong>：击退已锁攻的敌人会平移其攻击线，可诱导<strong>友军误伤</strong>。</li>
-            <li><strong>剑意破势</strong>：蓄满 3 枚剑意后下次挥斩触发满屏<strong>「破势 · 断墨」</strong>终结斩（2 伤 + 重退）。</li>
+            <li><strong>定子开局</strong>　首回合可点亮起的候选格，免费换位一次。敌人会重新瞄准。轻点可跳过登场。</li>
+            <li><strong>看阵落子</strong>　点行动序里的敌兵查看棋规、路线和破绽，再点解除。触屏点格预览，再点确认。鼠标、拖动与方向键遇到失血也会先提示。</li>
+            <li><strong>看清落点</strong>　「危」表示这手会失血，「再」可触发再动，「爆」可引发连爆。先看红色警示，再决定是否出手。</li>
+            <li><strong>推撞与坠渊</strong>　撞墙或石灯柱多受 1 伤，两敌相撞各受 1 伤。推入墨渊即杀，墨王改受 2 伤。</li>
+            <li><strong>借刀诱杀</strong>　弩手锁攻后，把它推到另一条线上。箭仍朝原方向射，能先射中它的同伴。</li>
+            <li><strong>天元星位</strong>　落在星位上得 2 层战意、1 点护盾。抢在敌兵之前，星位只能用一次。</li>
+            <li><strong>爆墨坛</strong>　挥斩破坛或把敌兵撞上坛，炸伤十字相邻敌兵 2 点并击退，还能点燃旁边的坛。</li>
+            <li><strong>火傀死亡连爆</strong>　火傀贴身自爆伤及敌我。先击杀它，爆炸只伤十字相邻敌兵 2 点并击退，还能引爆墨坛。坠渊不会引爆。</li>
+            <li><strong>绕背破甲</strong>　铁卫移动或重劈时会转盾。正面金盾能挡 1 点普攻伤害，从侧后方挥斩多打 1 点。步卒疾冲两格后露背，趁机补刀也有加伤。</li>
+            <li><strong>神之一手 · 再动</strong>　一招斩两敌，或以爆炸、破绽击杀，场上还有敌兵就能抢先再走一步。每轮至多一次，残局除外。</li>
+            <li><strong>蓄势与大招</strong>　攒满 3 层后可挥出强化斩，或点主角头像预览大招。再点头像释放，键盘连按两次 R 也可施放。</li>
           </ul>
         </div>
 
@@ -232,7 +240,7 @@
 
         <div class="dock-main-row">
                 <div class="hud-hero-corner">
-            <button type="button" class="hero-orb-wrap hero-ult-btn" id="heroOrbWrap" title="能量满 3 层时点击释放满屏大招 [R]！">
+            <button type="button" class="hero-orb-wrap hero-ult-btn" id="heroOrbWrap" title="能量满 3 层后点按预览，再点释放 [R]" aria-pressed="false">
               <svg class="intent-ring-svg" viewBox="0 0 76 76" aria-hidden="true">
                 <circle class="intent-ring-outer" cx="38" cy="38" r="35" />
                 <circle class="intent-ring-bg" cx="38" cy="38" r="30" />
@@ -255,7 +263,7 @@
               </div>
               <div class="hero-sub-row">
                 <span class="intent-label">剑意</span>
-                <div class="intent-diamonds" id="intentDiamonds" title="剑意（满 3 枚触发破势斩）">
+                <div class="intent-diamonds" id="intentDiamonds" title="剑意（满 3 层可选强化斩或大招）">
                   <span class="idiamond"></span>
                   <span class="idiamond"></span>
                   <span class="idiamond"></span>

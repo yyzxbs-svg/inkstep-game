@@ -1,4 +1,4 @@
-// 《寸步 · 墨阵 2.0》(INKSTEP) — Multi-Hero Roster, 5 Season Board Skins, Roguelike Route Map, Board Affixes & Core Constants
+// 《寸步 · 墨阵 3.0》(INKSTEP) — Heroes, board skins, tactical rules & blessings
 (function (root, factory) {
   const api = factory();
   if (typeof module !== 'undefined' && module.exports) {
@@ -443,8 +443,8 @@
       name: '步卒',
       glyph: '卒',
       chessTag: '车卒',
-      ruleShort: '同直道必疾冲 2 格',
-      weakness: '疾冲后露背，侧/背击打 +1 破绽伤',
+      ruleShort: '远距疾冲 · 贴身挥砍',
+      weakness: '疾冲两格后露背，趁机挥斩额外 +1 伤',
       maxHp: 2,
       damage: 1,
       push: 0,
@@ -452,7 +452,7 @@
       score: 40,
       gold: 8,
       accent: '#3B3632',
-      summary: '直道距离≥2时疾冲2格（冲后露背，侧背砍+1伤）；贴身后锁定挥砍（1伤）',
+      summary: '远距疾冲，走满 2 格后露背，下一手挥斩可多打 1 伤。贴身挥砍造成 1 伤，落空会追击。',
     },
     archer: {
       id: 'archer',
@@ -484,7 +484,7 @@
       score: 70,
       gold: 14,
       accent: '#6E3B2B',
-      summary: '正面金盾格挡1点普攻（绕侧背破甲+1伤）；贴身重劈2伤并击退1格',
+      summary: '金盾随移动或重劈转向。正面挡普通挥斩 1 伤，侧背破甲多打 1 伤。重劈造成 2 伤并击退 1 格。',
     },
     cinder: {
       id: 'cinder',
@@ -492,7 +492,7 @@
       glyph: '爆',
       chessTag: '爆傀',
       ruleShort: '贴身自爆 · 击杀提前连爆',
-      weakness: '被击杀或撞墙立刻提前引爆，炸伤十字敌兵 2 血！',
+      weakness: '非坠渊击杀可提前引爆，十字相邻敌兵受 2 伤并被击退',
       maxHp: 2,
       damage: 1,
       push: 1,
@@ -500,7 +500,7 @@
       score: 65,
       gold: 12,
       accent: '#B83A28',
-      summary: '贴身蓄势十字自爆；被击杀或撞墙也会立刻引爆，重伤周围敌军 2 点并击退！',
+      summary: '贴身十字自爆，周围敌我受 1 伤并击退。非坠渊击杀可提前引爆，仅伤十字相邻敌兵 2 点并击退。两种爆炸均可引爆墨坛。',
     },
     boss: {
       id: 'boss',
@@ -618,6 +618,42 @@
       rarity: 3,
       tag: '玄壁 · 续航',
       desc: '立刻恢复 1 血（上限 +1），此后每清一阵恢复 1 点生命',
+    },
+    {
+      id: 'burning_jar',
+      name: '焚坛印',
+      glyph: '焚',
+      path: 'destruction',
+      rarity: 3,
+      tag: '破军 · 连爆',
+      desc: '每阵多 1 座爆墨坛。墨坛与火傀爆炸对敌伤害 +1，每次爆炸回 1 层战意',
+    },
+    {
+      id: 'victory_rush',
+      name: '乘胜印',
+      glyph: '胜',
+      path: 'hunt',
+      rarity: 3,
+      tag: '迅影 · 再动',
+      desc: '神之一手再动时，额外获得 1 层战意与 1 点护盾。每阵多 1 次悔棋',
+    },
+    {
+      id: 'exploit',
+      name: '破绽印',
+      glyph: '绽',
+      path: 'hunt',
+      rarity: 3,
+      tag: '迅影 · 破绽',
+      desc: '侧背击破甲加伤由 +1 提至 +2。以此击杀露背步卒或铁卫，额外获得 15 墨玉',
+    },
+    {
+      id: 'star_blessing',
+      name: '星曜印',
+      glyph: '曜',
+      path: 'preservation',
+      rarity: 3,
+      tag: '玄壁 · 星位',
+      desc: '每阵多 1 处天元星位。踏星额外恢复 1 点生命，满血时改为额外获得 2 点护盾',
     },
   ]);
 

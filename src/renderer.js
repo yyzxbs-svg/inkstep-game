@@ -192,6 +192,7 @@
       this.state = null;
       this.displayState = null;
       this.validActions = [];
+      this.tileHints = [];
       this.activeMode = 'default';
       this.hoverTile = null;
       this.preview = null;
@@ -448,13 +449,37 @@
     }
 
     destroy() {
+      this.skipIntro();
       if (this.rafId) window.cancelAnimationFrame(this.rafId);
     }
 
-    syncState(state, validActions = []) {
-      this.state = state;
+    _setDisplayState(state) {
       this.displayState = E.cloneState(state);
+      // The ribbon starts with the hero and living allies, then the enemy queue.
+      this.enemyOrderOffset = 1 + E.getLivingAllies(state).length;
+    }
+
+    syncState(state, validActions = []) {
+      this.skipIntro();
+      this.state = state;
+      this._setDisplayState(state);
       this.validActions = validActions;
+      // Run the same simulation used by hover once per position, never per frame.
+      this.tileHints = [];
+      this.skillHints = new Map();
+      for (const act of validActions) {
+        const pv = E.simulatePlayerAction(state, act);
+        const mark = pv?.damageTakenByPlayer > 0 ? '危' : pv?.extraTurn ? '再' : pv?.chainBlast ? '爆' : '';
+        if (!mark) continue;
+        if (['guard', 'pulse', 'ultimate'].includes(act.type)) {
+          this.skillHints.set(act.type, mark);
+        } else {
+          this.tileHints.push({ act, mark });
+          if (act.type === 'dash' && mark !== '危' && this.skillHints.get('dash') !== '再') {
+            this.skillHints.set('dash', mark);
+          }
+        }
+      }
       const prevFacings = new Map();
       for (const [id, v] of this.unitVisuals.entries()) {
         prevFacings.set(id, v.facing);
@@ -861,9 +886,35 @@
       this.tethers.push({ x1: a.x, y1: a.y, x2: b.x, y2: b.y, color, life: 0, maxLife });
     }
 
+    // Resolve the pending wait as well as settling the pieces. An old intro
+    // must never unlock input in the middle of a subsequent turn.
+    skipIntro() {
+      if (!this.stageIntro) return false;
+      this.audio.stopAllVoices?.(60);
+      this.shakeTime = 0;
+      this.ripples.length = 0;
+      this._finishIntro();
+      return true;
+    }
+
+    _finishIntro() {
+      const intro = this.stageIntro;
+      this.stageIntro = null;
+      window.clearTimeout(intro.timer);
+      intro.resume?.();
+      for (const vis of this.unitVisuals.values()) {
+        vis.z = vis.dropStartZ = 0;
+        vis.alpha = vis.dropT = vis.squashX = vis.squashY = 1;
+      }
+      this.isAnimating = false;
+      this.cinematic = false;
+      this.canvas.classList.remove('cinematic');
+    }
+
     // Atmospheric Stage Intro / Boss Warning Cutscene with staggered Go-stone chess-piece drop-in!
     async playStageIntro(st) {
       if (!st) return;
+      this.skipIntro();
       this.isAnimating = true;
       // Do not inherit the previous encounter's floor marks during the scroll.
       this.decals.length = 0;
@@ -881,7 +932,7 @@
       }
 
       const duration = Math.max(dropUnits.length * .062 + .24, (isBoss ? 1.15 : .92) * this.paceScale);
-      this.stageIntro = {
+      const intro = {
         startedAt: performance.now(),
         title: isBoss ? '墨王临阵 · 终局对弈' : st.floorTitle || `第 ${st.floor} 阵`,
         subtitle: affixInfo ? `${affixInfo.name} · ${affixInfo.tag}` : st.floorSubtitle || skin.name,
@@ -891,6 +942,11 @@
         life: 0,
         maxLife: duration,
       };
+      this.stageIntro = intro;
+      const pause = (ms) => new Promise((resolve) => {
+        intro.resume = resolve;
+        intro.timer = window.setTimeout(resolve, ms);
+      });
 
       let voiceDur = 0;
       if (isBoss) {
@@ -905,7 +961,7 @@
         this.audio.playHeroVoice(hero.id, 'select', { chance: 0.95 });
       }
       if (isBoss && voiceDur > 0) {
-        this.stageIntro.maxLife = Math.max(this.stageIntro.maxLife, voiceDur + 0.18);
+        intro.maxLife = Math.max(intro.maxLife, voiceDur + 0.18);
       }
 
       // Drop pieces onto the board one by one with crisp Yunzi Go-stone placement clacks!
@@ -924,22 +980,20 @@
           this.audio.playMove(this._tilePan(vis.x, vis.y));
         }
         this.spawnRipple(vis.x, vis.y, this.tw * 0.85, skin.accent || '#E5C680', 1, 2.2);
-        await this._delay(62);
+        await pause(62);
+        if (this.stageIntro !== intro) return;
       }
 
-      const finalDur = this.stageIntro ? this.stageIntro.maxLife : duration;
-      await this._delay(Math.max(120, Math.round(finalDur * 1000 - dropUnits.length * 62)));
+      await pause(Math.max(120, intro.maxLife * 1000 - (performance.now() - intro.startedAt)));
+      if (this.stageIntro !== intro) return;
       if (isBoss && typeof this.audio.waitForVoice === 'function') {
-        await this.audio.waitForVoice('mob', 800);
+        await Promise.race([
+          this.audio.waitForVoice('mob', 800),
+          new Promise((resolve) => { intro.resume = resolve; }),
+        ]);
+        if (this.stageIntro !== intro) return;
       }
-      for (const { vis } of dropUnits) {
-        vis.z = 0;
-        vis.alpha = 1;
-        vis.dropStartZ = 0;
-        vis.dropT = 1;
-      }
-      this.stageIntro = null;
-      this.isAnimating = false;
+      this._finishIntro();
     }
 
     // Full-width illustration with voice-synced climax impact!
@@ -1005,10 +1059,11 @@
       return new Promise((resolve) => window.setTimeout(resolve, ms));
     }
 
-    async playTurnResult(prevState, turnResult) {
+    async playTurnResult(prevState, turnResult, onEvent) {
+      this.skipIntro();
       this.isAnimating = true;
       this.preview = null;
-      this.displayState = E.cloneState(prevState);
+      this._setDisplayState(prevState);
       const prevFacings = new Map();
       for (const [id, v] of this.unitVisuals.entries()) prevFacings.set(id, v.facing);
 
@@ -1058,6 +1113,7 @@
           await this._wait(240);
         }
 
+        onEvent?.(ev, i);
         if (ev.type === 'player_move') {
           this._setActingUnit('player');
           this.displayState.player.x = ev.toX;
@@ -1582,7 +1638,8 @@
           this.spawnRipple(ev.x, ev.y, this.tw * 1.9, '#FFE58A', 10, 4.8);
           this.spawnStarburst(ev.x, ev.y, '#FFF6C4', 52, 8, 34);
           this.spawnParticles(ev.x, ev.y, 18, '#FFE58A', 180, [2.2, 4.8], 30, 'soul');
-          this.spawnPopup(ev.x, ev.y, '夺得天元! 战意+2 盾+1', '#FFE58A', 1.24, 102);
+          const gains = [ev.momentumGain && `战意+${ev.momentumGain}`, ev.shieldGain && `盾+${ev.shieldGain}`];
+          this.spawnPopup(ev.x, ev.y, ['夺天元', ...gains].filter(Boolean).join(' '), '#FFE58A', 1.18, 102);
           await this._wait(250);
         } else if (ev.type === 'star_stolen') {
           this.displayState.board[ev.y][ev.x] = TILE.FLOOR;
@@ -1604,7 +1661,7 @@
           this.spawnRipple(ev.x, ev.y, this.tw * 1.75, '#FFE08A', 16, 4);
           this.spawnParticles(ev.x, ev.y, 28, '#FF8438', 250, [2.6, 5.8], 32, 'spark');
           this.spawnParticles(ev.x, ev.y, 16, '#261E1B', 190, [3.0, 6.4], 26, 'ink');
-          this.spawnPopup(ev.x, ev.y, ev.type === 'jar_explode' ? '爆墨连爆!' : '火傀连爆!', '#FFD575', 1.32, 104);
+          this.spawnPopup(ev.x, ev.y, ev.type === 'jar_explode' ? '爆墨' : '火傀殉爆', '#FFD575', 1.32, 104);
           await this._wait(280);
         } else if (ev.type === 'enemy_shield_block') {
           const pan = this._tilePan(ev.x, ev.y);
@@ -1620,7 +1677,7 @@
           this.triggerHitstop(0.048);
           this.spawnStarburst(ev.x, ev.y, '#FFF2A8', 48, 8, 42);
           this.spawnParticles(ev.x, ev.y, 16, '#FFE07A', 195, [2.4, 5.0], 36, 'spark');
-          this.spawnPopup(ev.x, ev.y, '绕背破甲 +1!', '#FFE07A', 1.26, 104);
+          this.spawnPopup(ev.x, ev.y, `绕背破甲 +${ev.bonus || 1}`, '#FFE07A', 1.26, 104);
           await this._wait(180);
         } else if (ev.type === 'commander_routed') {
           this.audio.playSynergy(0);
@@ -1689,7 +1746,6 @@
       }
       if (this.stageIntro) {
         this.stageIntro.life = (performance.now() - this.stageIntro.startedAt) / 1000;
-        if (this.stageIntro.life >= this.stageIntro.maxLife) this.stageIntro = null;
       }
       if (this.cutIn) {
         this.cutIn.life = (performance.now() - this.cutIn.startedAt) / 1000;
@@ -1909,7 +1965,9 @@
 
       // 6. Elevated parabolic preview arcs, chess-piece drag tether, tap-confirm halo, AI beacon & floating badges
       if (!this.isAnimating) {
-        if (this.aiBeacon) this._drawAiBeacon(ctx);
+        if (this.inspectedEnemyId) this._drawInspectedRoute(ctx, st);
+        else if (!this.preview && !this.dragVisual && !this.armedAction) this._drawTileHints(ctx, st);
+        if (this.aiBeacon && !this.preview && !this.inspectedEnemyId) this._drawAiBeacon(ctx);
         if (this.dragVisual) this._drawDragTether(ctx, st);
         if (this.armedAction) this._drawArmedHalo(ctx);
         if (this.preview) this._drawHoverOverlayArcsAndBadges(ctx, st);
@@ -2900,21 +2958,23 @@
     }
 
     _drawEnemyTelegraphs(ctx, st) {
-      const dimFactor = this.preview ? .36 : this.inspectedEnemyId ? .48 : 1;
+      // Hover shows the simulated replies, which may differ from the initial threats.
+      if (this.preview) return;
 
       for (const enemy of st.enemies) {
         if (enemy.hp <= 0 || !enemy.intent) continue;
         const isInspected = this.inspectedEnemyId === enemy.id;
+        if (this.inspectedEnemyId && !isInspected) continue;
 
         if (enemy.intent.type === 'attack') {
           const impact = E.getAttackImpact(st, enemy);
-          const alphaScale = isInspected ? 1.35 : dimFactor;
+          const alphaScale = isInspected ? 1.35 : 1;
 
           for (const t of impact.tiles) {
             this._drawIsoDangerTile(ctx, t.x, t.y, alphaScale, isInspected);
           }
 
-          if (impact.tiles.length > 0 && enemy.intent.pattern !== 'detonate' && enemy.intent.pattern !== 'boss_diag') {
+          if (!isInspected && impact.tiles.length > 0 && enemy.intent.pattern !== 'detonate' && enemy.intent.pattern !== 'boss_diag') {
             const start = this.tileCenter(enemy.x, enemy.y, 4);
             const last = impact.tiles[impact.tiles.length - 1];
             const end = this.tileCenter(last.x, last.y, 4);
@@ -2929,8 +2989,8 @@
               enemy.intent.pattern === 'ray'
             );
           }
-        } else if (enemy.intent.type === 'move' && enemy.intent.toX !== undefined) {
-          const alpha = isInspected ? 0.92 : 0.68 * dimFactor;
+        } else if (!isInspected && enemy.intent.type === 'move' && enemy.intent.toX !== undefined) {
+          const alpha = 0.68;
           const path = Array.isArray(enemy.intent.path) && enemy.intent.path.length > 0
             ? enemy.intent.path
             : [{ x: enemy.intent.toX, y: enemy.intent.toY }];
@@ -2949,7 +3009,7 @@
               enemy.intent.steps >= 2
                 ? `rgba(246, 178, 86, ${alpha})`
                 : `rgba(232, 206, 146, ${alpha})`,
-              isInspected ? 2.8 : 2.1,
+              2.1,
               true
             );
             curX = step.x;
@@ -2960,7 +3020,7 @@
           ctx.strokeStyle = enemy.intent.steps >= 2
             ? `rgba(246, 178, 86, ${alpha})`
             : `rgba(232, 206, 146, ${alpha * 0.9})`;
-          ctx.lineWidth = isInspected ? 2.2 : 1.5;
+          ctx.lineWidth = 1.5;
           ctx.setLineDash([4, 3]);
           ctx.beginPath();
           ctx.ellipse(dest.x, dest.y, this.tw * 0.34, this.th * 0.34, 0, 0, Math.PI * 2);
@@ -2968,6 +3028,49 @@
           ctx.restore();
         }
       }
+    }
+
+    // Draw the selected route above the pieces, so a short melee telegraph
+    // cannot disappear behind a tall sprite in the next row.
+    _drawInspectedRoute(ctx, st) {
+      const enemy = st.enemies.find((e) => e.id === this.inspectedEnemyId && e.hp > 0);
+      if (!enemy) return;
+      const { x, y, intent } = enemy;
+      const start = this.tileCenter(x, y, 5);
+      const top = this.tileCenter(x, y, getSpriteHeightRatio(enemy) * this.tw * 1.2);
+      const lift = this.reduceMotion?.matches ? 0 : Math.sin(this.time * 4) * 2;
+      ctx.save();
+      ctx.shadowColor = '#2d221d';
+      ctx.shadowBlur = 3;
+      ctx.fillStyle = '#ffe5a2';
+      ctx.strokeStyle = '#78431b';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(top.x - 7, top.y - 10 + lift);
+      ctx.lineTo(top.x + 7, top.y - 10 + lift);
+      ctx.lineTo(top.x, top.y - 2 + lift);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      const attack = intent?.type === 'attack';
+      const radial = attack && ['detonate', 'boss_diag'].includes(intent.pattern);
+      let route = [];
+      if (attack) {
+        const tiles = E.getAttackImpact(st, enemy).tiles;
+        route = radial ? tiles : tiles.slice(-1);
+      } else if (intent?.type === 'move' && intent.toX !== undefined) {
+        route = intent.path?.length ? intent.path : [{ x: intent.toX, y: intent.toY }];
+      }
+      let from = start;
+      for (const tile of route) {
+        const to = this.tileCenter(tile.x, tile.y, 5);
+        const color = attack ? '#c23222' : '#ffe399';
+        ctx.shadowColor = attack ? '#fff2cb' : '#39240e';
+        this._drawIsoArrow(ctx, from.x, from.y, to.x, to.y, color, 3.2, !attack);
+        if (!radial) from = to;
+      }
+      ctx.restore();
     }
 
     _drawIsoDangerTile(ctx, gx, gy, alphaScale, emphasized) {
@@ -3004,32 +3107,61 @@
       ctx.restore();
     }
 
-    _drawValidActionHighlights(ctx, st) {
+    _isOpeningSpot(st, act) {
+      return this.activeMode === 'default' && !this.dragVisual && st.turn === 1 && !st.usedOpeningShift &&
+        st.openingSpots?.some((s) => s.x === act.x && s.y === act.y);
+    }
+
+    _drawTileHints(ctx, st) {
       if (st.phase !== 'player') return;
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = 'bold 11px "Songti SC", "SimSun", serif';
+      for (const { act, mark } of this.tileHints) {
+        if ((act.type === 'dash') !== (this.activeMode === 'dash') || this._isOpeningSpot(st, act)) continue;
+        const p = this.project(act.x + .78, act.y + .26);
+        ctx.fillStyle = mark === '危' ? '#a03324' : mark === '再' ? '#21554a' : '#8d531c';
+        this._roundRect(ctx, p.x - 8, p.y - 8, 16, 16, 3);
+        ctx.fill();
+        ctx.strokeStyle = '#f6d996';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.fillStyle = '#fff2c7';
+        ctx.fillText(mark, p.x, p.y + .5);
+      }
+      ctx.restore();
+    }
+
+    _drawValidActionHighlights(ctx, st) {
+      if (st.phase !== 'player' || this.inspectedEnemyId || this.preview?.action.type === 'ultimate') return;
       const pulse = .5 + .5 * Math.sin(this.time * 4);
-      if (st.turn === 1 && !st.usedOpeningShift && Array.isArray(st.openingSpots) && st.openingSpots.length > 1) {
+      if (this.activeMode === 'default' && !this.dragVisual && st.turn === 1 && !st.usedOpeningShift && st.openingSpots?.length > 1) {
         for (const spot of st.openingSpots) {
           if (spot.x === st.player.x && spot.y === st.player.y) continue;
           const sc = this.tileCenter(spot.x, spot.y, 2);
           ctx.save();
-          ctx.strokeStyle = `rgba(118, 240, 208, ${0.55 + pulse * 0.35})`;
+          ctx.strokeStyle = `rgba(248, 226, 165, ${0.65 + pulse * 0.35})`;
           ctx.lineWidth = 2;
           ctx.setLineDash([5, 4]);
           ctx.beginPath();
-          ctx.ellipse(sc.x, sc.y, this.tw * 0.44, this.th * 0.44, 0, 0, Math.PI * 2);
+          ctx.ellipse(sc.x, sc.y, this.tw * 0.7, this.th * 0.5, 0, 0, Math.PI * 2);
+          ctx.fillStyle = '#18574ae6';
+          ctx.fill();
           ctx.stroke();
           ctx.setLineDash([]);
           ctx.fillStyle = '#E8FFF7';
           ctx.font = '700 10px "Microsoft YaHei", sans-serif';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
-          ctx.fillText('开局换', sc.x, sc.y);
+          ctx.fillText('定子', sc.x, sc.y, this.tw * 1.08);
           ctx.restore();
         }
       }
       for (const act of this.validActions) {
         const dash = act.type === 'dash', strike = act.type === 'strike' || act.type === 'strike_jar';
         if (this.activeMode === 'dash' ? !dash : !strike && act.type !== 'move' && !(this.dragVisual && dash)) continue;
+        if (this._isOpeningSpot(st, act)) continue;
         const hover = this.hoverTile?.x === act.x && this.hoverTile.y === act.y;
         const c = this.tileCenter(act.x, act.y);
         const p = this._traceDiamond(ctx, act.x, act.y, 1, .45, .085);
@@ -3067,12 +3199,15 @@
       if (!this.preview) return;
       const pv = this.preview;
 
-      for (const snap of pv.postPlayerEnemySnapshot) {
-        if (snap.hp <= 0 || !snap.impact || snap.impact.tiles.length === 0) continue;
-        const hitsOtherEnemy = snap.impact.hitUnitIds.some((id) => id !== 'player');
-        const hitsPlayer = snap.impact.hitUnitIds.includes('player');
-        for (const t of snap.impact.tiles) {
-          if (hitsOtherEnemy) {
+      // Earlier movers may intercept arrows or displace a later attacker.
+      // Match the actual fired line to damage from that enemy, after shields.
+      for (const attack of pv.events) {
+        if (attack.type !== 'enemy_attack') continue;
+        const hits = pv.events.filter((ev) => ev.type === 'damage' && ev.source === attack.enemyId);
+        const hitsOtherEnemy = hits.some((ev) => ev.friendlyFire);
+        const hitsPlayer = hits.some((ev) => ev.targetId === 'player');
+        for (const t of attack.tiles) {
+          if (hitsOtherEnemy && !hitsPlayer) {
             this._traceDiamond(ctx, t.x, t.y, 1, 1, 0.05);
             ctx.fillStyle = 'rgba(212, 161, 62, 0.36)';
             ctx.fill();
@@ -3132,7 +3267,10 @@
         }
       }
 
-      if (pv.action.type === 'guard') {
+      if (pv.damageTakenByPlayer > 0) {
+        const landing = ['move', 'dash'].includes(pv.action.type) ? pv.action : st.player;
+        this._drawIsoDangerTile(ctx, landing.x, landing.y, 1, true);
+      } else if (pv.action.type === 'guard') {
         const pc = this.tileCenter(st.player.x, st.player.y, 2);
         ctx.save();
         ctx.strokeStyle = PALETTE.jadeBright;
@@ -3511,7 +3649,7 @@
       if (!ghost && (primed || ready || unit.shield || acting || hero)) {
         const p = .5 + Math.sin(this.time*5)*.5;
         const radius = 22 + (ready || acting ? p*2.6 : 0);
-        ctx.strokeStyle = primed ? '#bc2b20' : ready || acting ? '#ffcf54' : unit.shield ? '#1ce2ce' : '#146258';
+        ctx.strokeStyle = acting ? '#ffe3a2' : primed ? '#bc2b20' : ready ? '#ffcf54' : unit.shield ? '#1ce2ce' : '#146258';
         ctx.lineWidth = acting ? 2.8 : primed || ready ? 2.1 : 1.3;
         if (unit.shield || ready) {
           ctx.setLineDash([9,3]);
@@ -3585,7 +3723,7 @@
         ? unit.stance === 'rook'
           ? '车'
           : '象'
-        : String(unit.order || '');
+        : unit.order ? String(this.enemyOrderOffset + unit.order) : '';
       const fill = ally
         ? '#14695e'
         : unit.isCommander
@@ -3646,6 +3784,9 @@
 
       ctx.save();
       ctx.globalAlpha = vis.alpha !== undefined ? vis.alpha : 1;
+      if (this.inspectedEnemyId && !this.isAnimating && !isPlayer && unit.id !== this.inspectedEnemyId) {
+        ctx.globalAlpha *= .58;
+      }
 
       if (!vis.falling) this._drawPieceBase(ctx, unit, vis, ground, foot, isGhost);
 
@@ -3801,6 +3942,8 @@
         }
       }
 
+      const landing = act.type === 'move' || act.type === 'dash' ? act : st.player;
+      const hurt = pv.damageTakenByPlayer > 0;
       const badges = [];
       const seen = new Set();
       const addBadge = (gx, gy, text, bg, z = 96) => {
@@ -3810,19 +3953,30 @@
         badges.push({ gx, gy, text, bg, z });
       };
 
-      for (const ev of pv.events) {
+      // Resolve damage badges against the original pieces. A lethal knockback
+      // or chain explosion may move several enemies off their starting tiles.
+      if (act.type === 'ultimate') {
+        for (const hit of pv.playerHits) {
+          const unit = oldEnemyMap.get(hit.id);
+          if (!unit) continue;
+          const width = this.tw * 1.88 * this._depthScale(unit.y + .5);
+          const label = hit.killed ? `斩 −${hit.damage}` : `−${hit.damage}`;
+          this._drawTileBadge(ctx, unit.x, unit.y, label, hit.killed ? '#a32c20' : '#35312a', 14, width);
+        }
+      }
+      for (const ev of act.type === 'ultimate' ? [] : pv.events) {
         if (ev.type === 'abyss_drop' && ev.targetId !== 'player') {
           addBadge(ev.x, ev.y, '坠渊必杀', PALETTE.vermilion, 34);
         } else if (ev.type === 'jar_explode') {
-          addBadge(ev.x, ev.y, '爆墨连爆!', '#D95324', 96);
+          addBadge(ev.x, ev.y, ev.chained ? '连爆' : '爆墨', '#9e4020', 72);
         } else if (ev.type === 'cinder_chain_boom') {
-          addBadge(ev.x, ev.y, '火傀连爆!', '#D95324', 96);
+          addBadge(ev.x, ev.y, ev.chained ? '连爆' : '殉爆', '#9e4020', 72);
         } else if (ev.type === 'flank_break') {
-          addBadge(ev.x, ev.y, '绕背破甲+1', '#C8851A', 108);
+          addBadge(ev.x, ev.y, `破甲 +${ev.bonus || 1}`, '#8d531c', 88);
         } else if (ev.type === 'enemy_shield_block') {
           addBadge(ev.x, ev.y, '金盾格挡', '#8A6B2F', 108);
         } else if (ev.type === 'star_claim') {
-          addBadge(ev.x, ev.y, '夺天元 +2气', '#1E7A68', 108);
+          addBadge(ev.x, ev.y, ev.healed ? '天元 回春' : '夺天元', '#1E6C5F', 88);
         } else if (ev.type === 'abyss_resist') {
           addBadge(ev.x, ev.y, '抗渊 -2', PALETTE.gold, 112);
         } else if (ev.type === 'damage' && ev.friendlyFire) {
@@ -3836,25 +3990,27 @@
         }
       }
 
-      const fp = pv.nextState.player;
-      if (pv.extraTurn) {
-        addBadge(fp.x, fp.y, '⚡ 神之一手·再动!', '#C98A1A', 112);
-      } else if (pv.damageTakenByPlayer > 0) {
-        addBadge(fp.x, fp.y, `受击 -${pv.damageTakenByPlayer}`, PALETTE.vermilion, 100);
-      } else if (pv.blocks.length > 0) {
-        addBadge(fp.x, fp.y, '格挡安全', PALETTE.jade, 100);
-      }
-
       for (const b of badges) {
         this._drawTileBadge(ctx, b.gx, b.gy, b.text, b.bg, b.z);
       }
+
+      // Keep actual HP loss at the chosen square, even after forced movement.
+      // Show it last so a star, collision or explosion badge cannot swallow it.
+      if (hurt) {
+        const risk = pv.nextState.player.hp <= 0 ? '致命' : '受伤';
+        this._drawTileBadge(ctx, landing.x, landing.y, `${risk} −${pv.damageTakenByPlayer}`, '#a32c20', 0);
+      } else if (pv.extraTurn) {
+        this._drawTileBadge(ctx, landing.x, landing.y, '再动', '#21554a', 0);
+      } else if (pv.blocks.length > 0) {
+        this._drawTileBadge(ctx, landing.x, landing.y, '格挡', '#21554a', 0);
+      }
     }
 
-    _drawTileBadge(ctx, gx, gy, text, bg, z = 96) {
+    _drawTileBadge(ctx, gx, gy, text, bg, z = 96, maxWidth = Infinity) {
       const c = this.tileCenter(gx, gy, z);
       ctx.save();
       ctx.font = '700 11.5px "Noto Sans SC", "Microsoft YaHei", sans-serif';
-      const w = ctx.measureText(text).width + 14;
+      const w = Math.min(maxWidth, ctx.measureText(text).width + 14);
       const h = 21;
       const bx = Math.max(8, Math.min(this.logicalW - w - 8, c.x - w * 0.5));
       const by = Math.max(this.hudTop + 4, Math.min(this.logicalH - this.hudBottom - h - 4, c.y - h * .5));
@@ -3869,7 +4025,7 @@
       ctx.fillStyle = '#FAF6EE';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(text, bx + w * 0.5, by + h * 0.5 + 0.5);
+      ctx.fillText(text, bx + w * 0.5, by + h * 0.5 + 0.5, Math.max(1, w - 5));
       ctx.restore();
     }
 
@@ -4020,6 +4176,14 @@
       ctx.save();
       ctx.translate(this.logicalW / 2, this.logicalH * 0.445 - close * 16);
       ctx.globalAlpha *= Math.min(1, open * 2) * (1 - close);
+      ctx.fillStyle = '#172e2cda';
+      this._roundRect(ctx, -42, h / 2 + 14, 84, 22, 11);
+      ctx.fill();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#ffefc2';
+      ctx.font = '600 11px "Microsoft YaHei", sans-serif';
+      ctx.fillText('轻点跳过', 0, h / 2 + 25);
       ctx.save();
       ctx.shadowColor = '#081b1ccc';
       ctx.shadowBlur = 10;

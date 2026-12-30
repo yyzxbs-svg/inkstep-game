@@ -685,7 +685,7 @@
       this._tone(138, 76, 0.05, 'sine', 0.06);
     }
 
-    _stopVoiceChannel(channel) {
+    _stopVoiceChannel(channel, fadeMs = 0) {
       const prev = this.activeVoices.get(channel);
       if (!prev) return;
       this.activeVoices.delete(channel);
@@ -694,8 +694,21 @@
       }
       try {
         if (prev.el) {
-          prev.el.pause();
-          prev.el.currentTime = 0;
+          // Each HTML voice is its own clone. Fade only the retired clip.
+          const el = prev.el;
+          const start = Date.now();
+          const volume = el.volume;
+          const fade = () => {
+            const remaining = fadeMs > 0 ? 1 - (Date.now() - start) / fadeMs : 0;
+            if (remaining > 0 && !el.paused) {
+              el.volume = volume * Math.min(1, remaining);
+              setTimeout(fade, 12);
+            } else {
+              el.pause();
+              el.currentTime = 0;
+            }
+          };
+          fade();
         } else if (prev.src && prev.gain && this.ctx) {
           const now = this.ctx.currentTime;
           prev.gain.gain.cancelScheduledValues(now);
@@ -706,9 +719,10 @@
       } catch (_) {}
     }
 
-    stopAllVoices() {
-      this._stopVoiceChannel('hero');
-      this._stopVoiceChannel('mob');
+    stopAllVoices(fadeMs = 0) {
+      this._stopVoiceChannel('hero', fadeMs);
+      this._stopVoiceChannel('mob', fadeMs);
+      if (fadeMs > 0) this.duckBgm(1, 0, 0);
     }
 
     waitForVoice(channel = 'hero', maxMs = 2400) {
