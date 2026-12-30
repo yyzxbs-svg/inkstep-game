@@ -9,148 +9,109 @@
 <body>
   <!-- Centered Portrait Mobile Viewport (Full-Screen on Phones, Crisp 9:16 Portrait Frame on Desktop) -->
   <div class="portrait-shell" id="appShell">
-    <!-- Full-Bleed Living 2.5D Blender Ecological Sanctuary Canvas -->
     <canvas id="gameCanvas" aria-label="墨阵立体生态战场"></canvas>
 
-    <!-- ==================== VERTICAL PORTRAIT STAR RAIL XIANZHOU LOBBY ==================== -->
     <section class="lobby-overlay" id="lobbyOverlay" aria-label="游戏大厅与模式选择">
       <div class="lobby-keyart" aria-hidden="true"></div>
       <div class="lobby-vignette" aria-hidden="true"></div>
 
-      <!-- Compact Portrait Top Header -->
       <header class="lobby-topbar">
-        <div class="lobby-brand-row">
-          <div class="lobby-profile" id="lobbyHeroProfile" title="点击切换出战角色">
-            <div class="profile-avatar">
-              <img id="lobbyHeroAvatar" src="assets/sprites/hero.png" alt="墨剑客" />
-            </div>
-            <div class="profile-meta">
-              <div class="profile-title-row">
-                <h1 class="lobby-title">寸步 · 墨阵</h1>
-                <span class="lobby-ver-tag" id="lobbyHeroTag">墨剑客</span>
-              </div>
-              <p class="lobby-en">INKSTEP 2.0 · CHESS &amp; ULTIMATES</p>
-            </div>
-          </div>
-
-          <div class="lobby-top-actions">
-            <button type="button" class="top-glass-btn music-pill-btn" id="btnLobbyMusic" title="切换背景配乐 [M]">
-              <span class="music-note-icon" aria-hidden="true">♪</span>
-              <span id="lobbyMusicLabel">墨阵古刹</span>
-            </button>
-            <button type="button" class="top-glass-btn ai-status-pill" id="btnLobbyAiConfig" title="配置 DeepSeek AI 大模型">
-              <span class="status-dot" id="lobbyAiDot"></span>
-              <span id="lobbyAiLabel">AI</span>
-            </button>
-          </div>
-        </div>
-
-        <div class="lobby-record-strip">
-          <div class="top-stat-chip" title="历史最高得分">
-            <span class="stat-diamond">◆</span>
-            <span class="stat-label">最高分</span>
-            <b id="lobbyBestScore">0</b>
-          </div>
-          <div class="top-stat-chip" title="最高抵达阵次">
-            <span class="stat-diamond jade">❖</span>
-            <span class="stat-label">最高阵次</span>
-            <b id="lobbyBestFloor">—</b>
-          </div>
+        <button type="button" class="lobby-profile" id="lobbyHeroProfile" title="切换出战角色">
+          <span class="profile-avatar"><img id="lobbyHeroAvatar" src="assets/sprites/hero.png" alt="" /></span>
+          <span class="profile-meta">
+            <span id="lobbyHeroTag">墨剑客</span>
+            <small>INKSTEP <i>2.0</i></small>
+          </span>
+        </button>
+        <div class="lobby-top-actions">
+          <button type="button" id="btnLobbyMusic" title="切换背景配乐 [M]">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4m4-9v14m5-17v20m5-16v12m4-8v4"/></svg>
+            <span id="lobbyMusicLabel">墨阵古刹</span>
+          </button>
+          <button type="button" id="btnLobbyAiConfig" title="配置 DeepSeek AI 大模型">
+            <span class="status-dot" id="lobbyAiDot"></span>
+            <span id="lobbyAiLabel">AI</span>
+          </button>
         </div>
       </header>
 
-      <!-- Portrait Center Showcase + Vertical Mode Ribbons -->
       <main class="lobby-stage">
         <div class="lobby-scenic-window">
-          <div class="lobby-hero-caption">
-            <span class="caption-seal">寸步争先</span>
-            <p class="caption-quote">一招推撞破千军，移形换位诱敌伤</p>
+          <div class="lobby-inscription">
+            <h1 class="lobby-title" aria-label="寸步 · 墨阵"><span>寸步</span><span>墨阵</span></h1>
+            <span class="caption-quote">一剑入局　寸步争先</span>
+            <span class="caption-seal">演武</span>
+          </div>
+          <div class="lobby-record-strip">
+            <span>最高分 <b id="lobbyBestScore">0</b></span>
+            <i aria-hidden="true"></i>
+            <span>最高阵次 <b id="lobbyBestFloor">—</b></span>
           </div>
         </div>
 
         <nav class="lobby-ribbons" aria-label="游玩模式选择">
           <button type="button" class="mode-card mode-featured" data-mode="campaign">
-            <span class="ribbon-badge badge-active">主线推荐</span>
-            <span class="ribbon-rivet left" aria-hidden="true"></span>
-            <span class="ribbon-rivet right" aria-hidden="true"></span>
-            <div class="ribbon-index">01</div>
-            <div class="ribbon-text">
-              <h2 class="ribbon-name">星盘演武</h2>
-              <p class="ribbon-sub">三幕九阵分岔棋路 · 精英奇遇市集与特殊词缀</p>
-            </div>
-            <div class="ribbon-thumb" style="background-image:url('assets/ui/card_destruction.jpg')"></div>
+            <span class="ribbon-thumb" aria-hidden="true" style="background-image:url('assets/ui/card_destruction.jpg')"></span>
+            <span class="ribbon-text">
+              <span class="ribbon-name">星盘演武</span>
+              <span class="ribbon-badge">主线</span>
+              <span class="ribbon-sub">三幕九阵 · 择路探访奇遇与市集</span>
+            </span>
+            <svg class="ribbon-rivet" viewBox="0 0 30 32" aria-hidden="true"><path d="M6 3 19 16 6 29M16 9l7 7-7 7M1 16h16"/><path d="m2 13 4 3-4 3-2-3z" fill="currentColor"/></svg>
           </button>
-
           <button type="button" class="mode-card" data-mode="autochess">
-            <span class="ribbon-badge badge-jade">自走棋协战</span>
-            <span class="ribbon-rivet left" aria-hidden="true"></span>
-            <span class="ribbon-rivet right" aria-hidden="true"></span>
-            <div class="ribbon-index">02</div>
-            <div class="ribbon-text">
-              <h2 class="ribbon-name">弈子协战</h2>
-              <p class="ribbon-sub">携青瓷剑侍出阵 · 墨玉招募自动弈子连击</p>
-            </div>
-            <div class="ribbon-thumb" style="background-image:url('assets/ui/card_hunt.jpg')"></div>
+            <span class="ribbon-thumb" aria-hidden="true" style="background-image:url('assets/ui/card_hunt.jpg')"></span>
+            <span class="ribbon-text">
+              <span class="ribbon-name">弈子协战</span>
+              <span class="ribbon-badge">协战</span>
+              <span class="ribbon-sub">招募青瓷弈子 · 联手出击</span>
+            </span>
+            <svg class="ribbon-rivet" viewBox="0 0 30 32" aria-hidden="true"><path d="M6 3 19 16 6 29M16 9l7 7-7 7M1 16h16"/><path d="m2 13 4 3-4 3-2-3z" fill="currentColor"/></svg>
           </button>
-
           <button type="button" class="mode-card" data-mode="puzzle">
-            <span class="ribbon-badge badge-gold">5 关残局</span>
-            <span class="ribbon-rivet left" aria-hidden="true"></span>
-            <span class="ribbon-rivet right" aria-hidden="true"></span>
-            <div class="ribbon-index">03</div>
-            <div class="ribbon-text">
-              <h2 class="ribbon-name">残局破阵</h2>
-              <p class="ribbon-sub">1 回合极限清场 · 借矢误伤与飞渊破局</p>
-            </div>
-            <div class="ribbon-thumb" style="background-image:url('assets/ui/card_preservation.jpg')"></div>
+            <span class="ribbon-thumb" aria-hidden="true" style="background-image:url('assets/ui/card_preservation.jpg')"></span>
+            <span class="ribbon-text">
+              <span class="ribbon-name">残局破阵</span>
+              <span class="ribbon-badge">五关</span>
+              <span class="ribbon-sub">一回合清场 · 巧借推撞与误伤</span>
+            </span>
+            <svg class="ribbon-rivet" viewBox="0 0 30 32" aria-hidden="true"><path d="M6 3 19 16 6 29M16 9l7 7-7 7M1 16h16"/><path d="m2 13 4 3-4 3-2-3z" fill="currentColor"/></svg>
           </button>
-
           <button type="button" class="mode-card" data-mode="daily">
-            <span class="ribbon-badge badge-crimson" id="lobbyDailySeed">每日无尽</span>
-            <span class="ribbon-rivet left" aria-hidden="true"></span>
-            <span class="ribbon-rivet right" aria-hidden="true"></span>
-            <div class="ribbon-index">04</div>
-            <div class="ribbon-text">
-              <h2 class="ribbon-name">每日秘境</h2>
-              <p class="ribbon-sub">当日固定种子直入无尽墨阵 · 极限冲榜</p>
-            </div>
-            <div class="ribbon-thumb" style="background-image:url('assets/maps/biome_3.png')"></div>
+            <span class="ribbon-thumb" aria-hidden="true" style="background-image:url('assets/skins/skin_autumn.jpg')"></span>
+            <span class="ribbon-text">
+              <span class="ribbon-name">每日秘境</span>
+              <span class="ribbon-badge" id="lobbyDailySeed">每日</span>
+              <span class="ribbon-sub">同局无尽 · 挑战今日最高分</span>
+            </span>
+            <svg class="ribbon-rivet" viewBox="0 0 30 32" aria-hidden="true"><path d="M6 3 19 16 6 29M16 9l7 7-7 7M1 16h16"/><path d="m2 13 4 3-4 3-2-3z" fill="currentColor"/></svg>
           </button>
         </nav>
       </main>
 
-      <!-- Portrait Bottom Dock & Champagne-Gold Start CTA -->
       <footer class="lobby-bottom-bar">
         <div class="lobby-dock">
-          <button type="button" class="dock-btn dock-hero" id="btnLobbyHero" title="切换出战角色（不同技能与满屏大招）">
-            <span class="dock-hex">弈</span>
-            <span class="dock-label">换主角</span>
+          <button type="button" class="dock-btn" id="btnLobbyHero">
+            <svg viewBox="0 0 36 36" aria-hidden="true"><path d="M7 30 28 5l5-2-1 6L10 30M5 21l10 10M2 33l6-7m-5 4 3 3M25 14a11 11 0 0 1-9 16M11 24a11 11 0 0 1 9-17M17 29l4 3M7 16l-4-2m2-2v4"/></svg>换主角
           </button>
-          <button type="button" class="dock-btn dock-skin" id="btnLobbySkin" title="切换棋盘皮肤（传世青玉 / 春夏秋冬四季）">
-            <span class="dock-hex">季</span>
-            <span class="dock-label">棋盘皮肤</span>
+          <button type="button" class="dock-btn" id="btnLobbySkin">
+            <svg viewBox="0 0 36 36" aria-hidden="true"><path d="M4 25a15 15 0 1 1 28 0M2 27h32M7 30h22M2 26l11-14 8 11M16 18l5-6 11 14M8 19l5-1 3 2M10 33h16M23 7a2 2 0 1 1-1 0z"/></svg>棋盘皮肤
           </button>
-          <button type="button" class="dock-btn dock-ai" id="btnOpenAiForge" title="输入创意，由 DeepSeek 构筑专属 6×6 险局">
-            <span class="dock-hex">✦</span>
-            <span class="dock-label">AI 造局</span>
+          <button type="button" class="dock-btn" id="btnOpenAiForge">
+            <svg viewBox="0 0 36 36" aria-hidden="true"><path d="M18 1Q19 16 33 18Q19 19 18 35Q17 19 3 18Q17 16 18 1ZM18 12l3 6-3 6-3-6zM11 6a14 14 0 0 0-6 7M26 29a14 14 0 0 0 5-7M27 3v9m-4-4h9M5 24v7m-3-4h7"/></svg>AI 造局
           </button>
           <button type="button" class="dock-btn hidden" id="btnLobbyAiDock" title="管理 DeepSeek API Key"></button>
           <button type="button" class="dock-btn hidden" id="btnLobbyPuzzleQuick" title="残局谱"></button>
         </div>
-
         <div class="lobby-cta-group">
-          <button type="button" class="hsr-ghost-btn sm hidden" id="btnResumeMatch">续战 ▸</button>
+          <button type="button" class="resume-btn hidden" id="btnResumeMatch">续战</button>
           <button type="button" class="lobby-start-cta" id="btnQuickStart">
-            <span class="cta-diamond left" aria-hidden="true"></span>
             <span class="cta-main">启阵入局</span>
-            <span class="cta-sub">START SANCTUARY</span>
-            <span class="cta-diamond right" aria-hidden="true"></span>
           </button>
         </div>
       </footer>
     </section>
 
-    <!-- ==================== VERTICAL PORTRAIT STAR RAIL COMBAT HUD ==================== -->
     <div class="hud-layer hidden" id="hudLayer">
       <!-- Top Safe Zone: Stage Header + Compact Utility Orbs + Horizontal Action Order Bar -->
       <header class="hud-top-stack">
@@ -166,9 +127,9 @@
               <span class="crest-sep">·</span>
               <span class="crest-round" id="turnPill">R01</span>
               <span class="crest-sep">·</span>
-              <span class="crest-score">★ <b id="scoreVal">0</b></span>
+              <span class="crest-score">分 <b id="scoreVal">0</b></span>
               <span class="crest-sep">·</span>
-              <span class="gold-inline" title="墨玉"><span class="gold-gem">◆</span><b id="goldVal">15</b></span>
+              <span class="gold-inline" title="墨玉"><span class="gold-gem">玉 </span><b id="goldVal">15</b></span>
             </div>
             <div class="crest-dots" id="floorDots" aria-hidden="true"></div>
           </div>
@@ -185,10 +146,10 @@
           </nav>
         </div>
 
-        <!-- Horizontal Star Rail Action Order Bar (Always Visible in Portrait!) -->
+        <!-- 行动序 -->
         <aside class="hud-action-ribbon" aria-label="行动序列">
           <div class="ribbon-crest">
-            <span class="ribbon-crest-icon" aria-hidden="true">❖</span>
+            <span class="ribbon-crest-icon" aria-hidden="true"></span>
             <span class="ribbon-crest-text">行动序</span>
           </div>
           <div class="action-order-list" id="actionOrderList"></div>
@@ -270,8 +231,7 @@
         </div>
 
         <div class="dock-main-row">
-          <!-- Left: Compact Hero Medallion (Click when Full Energy to Unleash Full-Screen Ultimate!) -->
-          <div class="hud-hero-corner">
+                <div class="hud-hero-corner">
             <button type="button" class="hero-orb-wrap hero-ult-btn" id="heroOrbWrap" title="能量满 3 层时点击释放满屏大招 [R]！">
               <svg class="intent-ring-svg" viewBox="0 0 76 76" aria-hidden="true">
                 <circle class="intent-ring-outer" cx="38" cy="38" r="35" />
@@ -330,7 +290,6 @@
       </footer>
     </div>
 
-    <!-- Honkai: Star Rail Simulated Universe Ceremonial Modal (Portrait-Optimized!) -->
     <div class="modal-backdrop hidden" id="modalBackdrop" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
       <div class="modal-sheet" id="modalSheet">
         <div class="modal-constellation" aria-hidden="true">

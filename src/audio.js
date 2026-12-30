@@ -73,6 +73,9 @@
       // Clean Master SFX bus & decoded sample cache
       this.sfxBusIn = null;
       this.sfxBuffers = new Map();
+      // Direct file opens in Chromium have opaque origins. Local media can
+      // play through HTMLAudioElement, but fetch and Web Audio cannot read it.
+      this.localClips = typeof location !== 'undefined' && location.protocol === 'file:' ? new Map() : null;
       this.sfxLoadStarted = false;
       this.preferOgg = null;
 
@@ -211,6 +214,12 @@
 
       for (const [id, basePath] of Object.entries(SFX_MANIFEST)) {
         const url = basePath + ext;
+        if (this.localClips) {
+          const clip = new Audio(url);
+          clip.preload = 'auto';
+          this.localClips.set(id, clip);
+          continue;
+        }
         fetch(url)
           .then((res) => (res.ok ? res.arrayBuffer() : null))
           .then((ab) => (ab ? ctx.decodeAudioData(ab.slice(0)) : null))
@@ -276,7 +285,7 @@
       el.src = this._pickAudioUrl(spec);
       el.loop = true;
       el.preload = 'auto';
-      el.crossOrigin = 'anonymous';
+      if (!this.localClips) el.crossOrigin = 'anonymous';
 
       const deck = {
         id: sceneId,
@@ -288,7 +297,7 @@
       };
 
       const ctx = this._ensureBgmBus();
-      if (ctx && this.bgmBusFilter && typeof ctx.createMediaElementSource === 'function') {
+      if (!this.localClips && ctx && this.bgmBusFilter && typeof ctx.createMediaElementSource === 'function') {
         try {
           deck.source = ctx.createMediaElementSource(el);
           deck.gain = ctx.createGain();
@@ -470,6 +479,20 @@
     _playSample(id, { gain = 0.68, rate = 1.0, jitter = 0.035, pan = 0, delay = 0 } = {}) {
       const ctx = this.ensureContext();
       if (!ctx) return false;
+      const local = this.localClips?.get(id);
+      if (local && !local.error) {
+        const play = () => {
+          if (this.muted) return;
+          const clip = local.paused ? local : local.cloneNode();
+          clip.currentTime = 0;
+          clip.volume = Math.min(1, gain);
+          clip.playbackRate = Math.max(.5, Math.min(2.2, rate * (1 + (Math.random()*2-1) * jitter)));
+          clip.play().catch(() => {});
+        };
+        if (delay > 0) setTimeout(play, delay * 1000);
+        else play();
+        return true;
+      }
       const buf = this.sfxBuffers.get(id);
       if (!buf) return false;
 

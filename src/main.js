@@ -152,6 +152,7 @@
     dom.actionOrderList.querySelectorAll('.ao-node').forEach((node) => {
       const uid = node.getAttribute('data-unit') || node.getAttribute('data-enemy-id');
       node.classList.toggle('is-acting', Boolean(actorId && uid === actorId));
+      if (actorId && uid === actorId) node.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     });
   });
 
@@ -280,6 +281,7 @@
     inMatch = true;
     dom.lobbyOverlay.classList.add('hidden');
     dom.hudLayer.classList.remove('hidden');
+    renderer.resize();
     syncMusicForState();
   }
 
@@ -729,7 +731,7 @@
       const rect = dom.canvas.getBoundingClientRect();
       const pointerCanvasX = e.clientX - rect.left;
       const pointerCanvasY = e.clientY - rect.top;
-      const tile = renderer.screenToTile(e.clientX, e.clientY);
+      const tile = renderer.screenToTile(e.clientX, e.clientY, true);
 
       let targetAction = null;
       if (tile && !(tile.x === state.player.x && tile.y === state.player.y)) {
@@ -886,6 +888,8 @@
     }
 
     dom.floorTitle.textContent = state.floorTitle;
+    dom.floorTitle.title = state.floorTitle;
+    dom.floorTitle.classList.toggle('long', state.floorTitle.length > 6);
     if (dom.affixBadge) {
       const af = C.BOARD_AFFIXES && state.affix && state.affix !== 'none' ? C.BOARD_AFFIXES[state.affix] : null;
       if (af) {
@@ -905,15 +909,17 @@
       return;
     }
 
-    const totalDots = state.endless ? Math.max(C.CAMPAIGN_FLOORS, state.floor) : C.CAMPAIGN_FLOORS;
+    const journey = state.useBranchingMap && !state.endless;
+    const current = journey ? (state.journeyStep || state.floor) : state.floor;
+    const totalDots = journey ? (state.journeyTotal || C.JOURNEY_STEPS) : state.endless ? Math.max(C.CAMPAIGN_FLOORS, state.floor) : C.CAMPAIGN_FLOORS;
     const visibleDots = Math.min(totalDots, 10);
     const startFloor = Math.max(1, totalDots - visibleDots + 1);
     let dotsHtml = '';
     for (let f = startFloor; f < startFloor + visibleDots; f++) {
       const cls = ['floor-dot'];
-      if (f < state.floor) cls.push('cleared');
-      else if (f === state.floor) cls.push('current');
-      if (f === C.CAMPAIGN_FLOORS || (f > C.CAMPAIGN_FLOORS && f % 4 === 0)) cls.push('boss');
+      if (f < current) cls.push('cleared');
+      else if (f === current) cls.push('current');
+      if (journey ? f % 3 === 0 : f === C.CAMPAIGN_FLOORS || (f > C.CAMPAIGN_FLOORS && f % 4 === 0)) cls.push('boss');
       dotsHtml += `<span class="${cls.join(' ')}"></span>`;
     }
     dom.floorDots.innerHTML = dotsHtml;
@@ -939,6 +945,11 @@
     if (dom.hudHeroAvatar) dom.hudHeroAvatar.src = hero.spriteFile;
     if (dom.hudHeroName) dom.hudHeroName.textContent = hero.shortName;
 
+    const energy = hero.id === 'frost_guqin' ? '音律' : hero.id === 'ember_artificer' ? '炉火' : '剑意';
+    dom.intentDiamonds.previousElementSibling.textContent = energy;
+    dom.intentDiamonds.title = energy + '满 3 层可释放「' + hero.ult.name + '」';
+    dom.heroOrbWrap.title = hero.ult.name + ' [R] · ' + energy + ' ' + momentum + '/3';
+    dom.heroOrbWrap.style.setProperty('--hero-color', hero.accent);
     const frac = Math.min(1, Math.max(0, momentum / 3));
     dom.intentRingFill.style.strokeDashoffset = String(RING_CIRCUMFERENCE * (1 - frac));
     dom.heroOrbWrap.classList.toggle('empowered', momentum >= 3);
@@ -996,7 +1007,7 @@
     }
 
     const enemies = E.getLivingEnemies(state).sort((a, b) => a.order - b.order);
-    for (const enemy of enemies.slice(0, 5)) {
+    for (const enemy of enemies) {
       const primed = enemy.intent && enemy.intent.type === 'attack';
       const hpPct = Math.round((enemy.hp / Math.max(1, enemy.maxHp)) * 100);
       nodes.push(`
@@ -1012,6 +1023,7 @@
     }
 
     dom.actionOrderList.innerHTML = nodes.join('');
+    dom.actionOrderList.scrollLeft = 0;
 
     dom.actionOrderList.querySelectorAll('[data-enemy-id]').forEach((el) => {
       const eid = el.getAttribute('data-enemy-id');
@@ -1152,31 +1164,37 @@
   }
 
   function showHeroPickerModal() {
+    const hero = C.HEROES[selectedHeroId];
     dom.modalTitle.textContent = '切换出战弈者';
-    dom.modalSubtitle.textContent = '每位角色拥有独立棋艺技能与满屏终结技特效（随时可在大厅切换）';
+    dom.modalSubtitle.textContent = '点选弈者查看招式与终结技，可随时在大厅切换';
 
     dom.modalBody.innerHTML = `
+      <div class="hero-showcase" style="--hero-accent:${hero.accent}">
+        <img src="${hero.ultArt}" alt="" />
+        <div class="hero-pick-meta">
+          <span class="hero-pick-role">${hero.title}</span>
+          <strong class="hero-pick-name">${hero.name}</strong>
+        </div>
+      </div>
       <div class="hero-roster-list">
         ${C.HERO_ORDER.map((hid) => {
           const h = C.HEROES[hid];
           const active = hid === selectedHeroId;
           return `
-            <button type="button" class="hero-pick-card ${active ? 'active' : ''}" data-hero="${hid}" style="--hero-accent:${h.accent}">
-              <div class="hero-pick-portrait">
-                <img src="${h.spriteFile}" alt="${h.name}" />
-              </div>
-              <div class="hero-pick-meta">
-                <div class="hero-pick-head">
-                  <span class="hero-pick-name">${h.name}</span>
-                  <span class="hero-pick-role">${h.title}</span>
-                </div>
-                <div class="hero-pick-skills"><b>[Q] ${h.skill1.name}</b>：${h.skill1.desc}</div>
-                <div class="hero-pick-skills"><b>[E] ${h.skill2.name}</b>：${h.skill2.desc}</div>
-                <div class="hero-pick-ult">✦ 满屏大招「${h.ult.name}」：${h.ult.desc}</div>
-              </div>
+            <button type="button" class="hero-pick-card ${active ? 'active' : ''}" data-hero="${hid}" aria-pressed="${active}" aria-label="${h.name}">
+              <span class="hero-pick-portrait"><img src="${h.spriteFile}" alt="" /></span>
+              ${h.name.split(' · ').pop()}
             </button>
           `;
         }).join('')}
+      </div>
+      <div class="hero-pick-skills" aria-live="polite">
+        ${[hero.skill1, hero.skill2, hero.ult].map((move) => `
+          <div class="hero-move">
+            <b>${move.hotkey || '终结'}</b>
+            <div><strong>${move.name}</strong>　${move.desc}</div>
+          </div>
+        `).join('')}
       </div>
     `;
 
@@ -1200,10 +1218,10 @@
 
   function showSkinPickerModal() {
     dom.modalTitle.textContent = '棋盘四季皮肤';
-    dom.modalSubtitle.textContent = '传世青瓷古玉经典款 + 春夏秋冬四季雅韵，随时切换立刻生效';
+    dom.modalSubtitle.textContent = '点选即刻换景，选四季轮回可随幕次自动切换';
 
     const items = [
-      { id: 'auto', name: '四季轮回（自动）', tag: '随演武幕次自动切换春夏秋冬', backdrop: 'assets/skins/skin_spring.jpg' },
+      { id: 'auto', name: '四季轮回', tag: '随幕自动', backdrop: 'assets/skins/skin_spring.jpg' },
       ...C.SKIN_ORDER.map((sid) => ({
         id: sid,
         name: C.BOARD_SKINS[sid].name,
@@ -1217,12 +1235,13 @@
         ${items
           .map(
             (s) => `
-          <button type="button" class="skin-card ${selectedSkinId === s.id ? 'active' : ''}" data-skin="${s.id}">
-            <div class="skin-preview" style="background-image:url('${s.backdrop}')"></div>
-            <div class="skin-info">
-              <div class="skin-name">${s.name}</div>
-              <div class="skin-tag">${s.tag}</div>
-            </div>
+          <button type="button" class="skin-card ${selectedSkinId === s.id ? 'active' : ''}" data-skin="${s.id}" aria-pressed="${selectedSkinId === s.id}">
+            <span class="skin-preview" style="background-image:url('${s.backdrop}')" aria-hidden="true">
+              ${s.id === 'auto' ? ['spring', 'summer', 'autumn', 'winter'].map((season) =>
+                `<i style="background-image:url('${C.BOARD_SKINS[season].backdrop}')"></i>`).join('') : ''}
+            </span>
+            <span class="skin-name">${s.name}</span>
+            <span class="skin-tag">${s.tag}</span>
           </button>
         `
           )
@@ -1254,41 +1273,59 @@
     const act = Math.min(3, Math.ceil((step + 1) / 3));
     const actNames = { 1: '第一幕 · 落樱入局', 2: '第二幕 · 碧荷烟雨', 3: '第三幕 · 丹枫墨王' };
     const routes = state.pendingRoutes || [];
-    const icons = { battle: '⚔', elite: '☠', event: '✦', market: '❖', boss: '👑' };
+    const icons = { battle: '弈', elite: '锋', event: '缘', market: '市', boss: '王' };
+    const season = ['spring', 'summer', 'autumn'][act - 1];
 
-    dom.modalTitle.textContent = '天机棋路 · 择道而行';
-    dom.modalSubtitle.textContent = `${actNames[act] || ''} · 进度 ${step}/${total} · 血量 ${state.player.hp}/${state.player.maxHp} · 墨玉 ◆${state.gold || 0}`;
+    dom.modalTitle.textContent = '天机棋路图';
+    dom.modalSubtitle.textContent = `进度 ${step}/${total}　·　血量 ${state.player.hp}/${state.player.maxHp}　·　墨玉 ${state.gold || 0}`;
 
+    // Nodes and paths share a normalized rail. Each third node marks an act boss.
+    const nodeX = (i) => [32, 25, 42][i % 3];
+    let track = `M${nodeX(1)} 50`;
     let pips = '';
     for (let i = 1; i <= total; i++) {
+      const y = i * 100 - 50;
+      if (i > 1) track += ` C${nodeX(i - 1)} ${y - 50} ${nodeX(i)} ${y - 50} ${nodeX(i)} ${y}`;
       const cls = ['route-pip'];
       if (i <= step) cls.push('done');
       else if (i === step + 1) cls.push('now');
       if (i % 3 === 0) cls.push('boss');
-      pips += `<span class="${cls.join(' ')}"></span>`;
+      pips += `<span class="${cls.join(' ')}" style="left:${nodeX(i)}%;top:${y / total}%">${i}</span>`;
     }
+    const activeY = step * 100 + 50;
+    const branches = routes.map((_, index) => {
+      const endY = (index + .5) * total * 100 / routes.length;
+      return `<path d="M${nodeX(step + 1)} ${activeY} C88 ${activeY} 53 ${endY} 100 ${endY}" />`;
+    }).join('');
 
     dom.modalBody.innerHTML = `
-      <div class="route-progress">${pips}</div>
-      <div class="route-list">
+      <div class="route-illustration" style="background-image:url('${C.BOARD_SKINS[season].backdrop}')" aria-hidden="true"></div>
+      <div class="route-caption">${actNames[act]}<span>择道入第 ${step + 1} 阵</span></div>
+      <div class="route-atlas">
+        <div class="route-progress" aria-hidden="true">
+          <svg viewBox="0 0 100 ${total * 100}" preserveAspectRatio="none" fill="none">
+            <path class="route-track" d="${track}" />
+            ${branches}
+          </svg>
+          ${pips}
+        </div>
+        <div class="route-list">
         ${routes
           .map((r) => {
-            const af = r.affix && r.affix !== 'none' && C.BOARD_AFFIXES[r.affix] ? ` · 词缀【${C.BOARD_AFFIXES[r.affix].name}】` : '';
+            const af = r.affix && r.affix !== 'none' && C.BOARD_AFFIXES[r.affix] ? ` · ${C.BOARD_AFFIXES[r.affix].name}` : '';
             return `
               <button type="button" class="route-card kind-${r.kind}" data-route="${r.id}">
-                <span class="route-icon">${icons[r.kind] || '⚔'}</span>
-                <div class="route-meta">
-                  <div class="route-top">
-                    <span class="route-badge">${r.badge}${af}</span>
-                    <span class="route-title">${r.title}</span>
-                  </div>
-                  <div class="route-desc">${r.subtitle}</div>
-                  <div class="route-reward">战利：${r.reward}</div>
-                </div>
+                ${r.kind === 'boss' ? '<img class="route-boss" alt="" src="assets/sprites/boss.png" />' : ''}
+                <span class="route-icon" aria-hidden="true">${icons[r.kind] || '弈'}</span>
+                <span class="route-badge">${r.badge}${af}</span>
+                <strong class="route-title">${r.title}</strong>
+                <span class="route-desc">${r.kind === 'battle' && C.BOARD_AFFIXES[r.affix] ? C.BOARD_AFFIXES[r.affix].desc : r.subtitle}</span>
+                <span class="route-reward">${r.reward}</span>
               </button>
             `;
           })
           .join('')}
+        </div>
       </div>
     `;
     dom.modalActions.innerHTML = '';
@@ -1316,15 +1353,15 @@
     dom.modalSubtitle.textContent = ev.subtitle;
 
     dom.modalBody.innerHTML = `
-      <div class="event-story">${ev.desc}</div>
+      <div class="event-story" data-event="${ev.id}">${ev.desc}</div>
       <div class="event-choice-list">
         ${ev.choices
           .map((ch) => {
             const disabled = ch.id === 'gold_relic' && (state.gold || 0) < 25 ? 'disabled' : '';
             return `
-              <button type="button" class="event-choice-btn" data-choice="${ch.id}" ${disabled}>
+              <button type="button" class="event-choice-btn" data-choice="${ch.id}" data-tone="${ch.tone}" ${disabled}>
                 <strong>${ch.label}</strong>
-                <span>${ch.desc}</span>
+                <span>${disabled ? '墨玉不足 · ' : ''}${ch.desc}</span>
               </button>
             `;
           })
@@ -1350,7 +1387,7 @@
     const canHeal = (state.gold || 0) >= 20 && state.player.hp < state.player.maxHp;
 
     dom.modalTitle.textContent = '流云墨玉坊 · 市集整备';
-    dom.modalSubtitle.textContent = `持有墨玉 ◆${state.gold || 0} · 血量 ${state.player.hp}/${state.player.maxHp} · 自由采购后继续前行`;
+    dom.modalSubtitle.textContent = `墨玉 ${state.gold || 0}　·　血量 ${state.player.hp}/${state.player.maxHp}　·　点选即购入`;
 
     dom.modalBody.innerHTML = `
       <div class="blessing-grid">
@@ -1439,7 +1476,7 @@
     }
 
     dom.modalTitle.textContent = `第 ${state.floor} 阵破 · 择取赐福`;
-    dom.modalSubtitle.textContent = `当前得分 ${state.score} · 择一方命途赐福铭刻于剑，集齐 2 件同命途激活共鸣`;
+    dom.modalSubtitle.textContent = `得分 ${state.score} · 同命途两印共鸣，再点已选印即可铭刻`;
 
     const canReroll = (state.gold || 0) >= (state.rerollCost || 18) && C.RELICS.length - state.relics.length > 3;
     const canHeal = (state.gold || 0) >= 20 && state.player.hp < state.player.maxHp;
@@ -1584,10 +1621,10 @@
           const solved = bestRecord.puzzlesSolved.includes(idx);
           return `
             <button type="button" class="puzzle-card" data-pz="${idx}">
-              <span class="puzzle-num">残局 0${idx + 1}</span>
+              <span class="puzzle-num">0${idx + 1}</span>
               <span class="puzzle-name">${pz.title}</span>
               <span class="puzzle-sub">${pz.subtitle}</span>
-              <span class="puzzle-solved">${solved ? '✓ 已破阵' : `限 ${pz.parTurns} 回合`}</span>
+              <span class="puzzle-solved ${solved ? 'done' : ''}">${solved ? '已破阵' : `限 ${pz.parTurns} 回合`}</span>
             </button>
           `;
         }).join('')}
@@ -1615,7 +1652,7 @@
       <div class="forge-box">
         <label class="ai-label" for="modalDeepSeekKey">DeepSeek API Key</label>
         <input type="password" class="ai-input" id="modalDeepSeekKey" placeholder="sk-xxxxxxxxxxxxxxxx" value="${connected ? '••••••••••••••••' : ''}" autocomplete="off" />
-        <p class="ai-status-msg" id="modalAiStatus">${
+        <p class="ai-status-msg" id="modalAiStatus" role="status">${
           connected ? '✓ 已配置 DeepSeek API Key（可直接体验 AI 军师与自定义造局）' : '未配置时，游戏仍内置本地精确推演军师与预设生成器。'
         }</p>
       </div>
@@ -1646,7 +1683,7 @@
   }
 
   function showAiForgeModal() {
-    dom.modalTitle.textContent = 'AI 定制墨阵 · 天机造局';
+    dom.modalTitle.textContent = '天机造局 · AI 定制';
     dom.modalSubtitle.textContent = AI.hasApiKey()
       ? 'DeepSeek 已就绪 · 输入任意创意场景，为你即时生成专属 6×6 战棋险局'
       : '未配置 DeepSeek Key 时将使用本地主题构筑器；配置 Key 后由大模型完全自由造局';
@@ -1654,12 +1691,12 @@
     dom.modalBody.innerHTML = `
       <div class="forge-box">
         <div class="forge-presets">
-          <button type="button" class="forge-chip" data-preset="火傀连环爆破阵，四周环绕墨渊深潭">🔥 火傀深渊连爆</button>
-          <button type="button" class="forge-chip" data-preset="双弩手交叉火力，需要诱敌误伤破局">🏹 双弩诱敌误伤</button>
-          <button type="button" class="forge-chip" data-preset="墨王亲临红枫古坛，率铁卫与步卒合围">👑 墨王古坛决战</button>
+          <button type="button" class="forge-chip" data-preset="火傀连环爆破阵，四周环绕墨渊深潭">火傀深渊连爆</button>
+          <button type="button" class="forge-chip" data-preset="双弩手交叉火力，需要诱敌误伤破局">双弩诱敌误伤</button>
+          <button type="button" class="forge-chip" data-preset="墨王亲临红枫古坛，率铁卫与步卒合围">墨王古坛决战</button>
         </div>
-        <textarea class="ai-textarea" id="forgePromptInput" placeholder="例如：三只火傀和一名铁卫镇守石柱群，周围有深渊，开局给我重掌印…"></textarea>
-        <p class="ai-status-msg" id="forgeStatusMsg"></p>
+        <textarea class="ai-textarea" id="forgePromptInput" aria-label="造局设想" placeholder="例如：三只火傀和一名铁卫镇守石柱群，周围有深渊，开局给我重掌印…"></textarea>
+        <p class="ai-status-msg" id="forgeStatusMsg" role="status"></p>
       </div>
     `;
     dom.modalActions.innerHTML = `
@@ -1745,7 +1782,7 @@
       return;
     }
 
-    dom.modalTitle.textContent = '七阵尽破 · 墨王伏诛';
+    dom.modalTitle.textContent = state.useBranchingMap ? '九阵尽破 · 墨王伏诛' : '七阵尽破 · 墨王伏诛';
     dom.modalSubtitle.textContent = '以寸步之谋破千军之阵。可携现有命途赐福与弈子继续挑战无尽墨阵！';
     dom.modalBody.innerHTML = buildStatsGridHtml();
     dom.modalActions.innerHTML = `
