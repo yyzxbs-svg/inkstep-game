@@ -51,6 +51,7 @@
     vo_ink_ult: 'assets/audio/voice/vo_ink_ult',
     vo_ink_hit: 'assets/audio/voice/vo_ink_hit',
     vo_ink_win: 'assets/audio/voice/vo_ink_win',
+    vo_ink_brilliant: 'assets/audio/voice/vo_ink_brilliant',
     vo_frost_select: 'assets/audio/voice/vo_frost_select',
     vo_frost_atk1: 'assets/audio/voice/vo_frost_atk1',
     vo_frost_atk2: 'assets/audio/voice/vo_frost_atk2',
@@ -58,6 +59,7 @@
     vo_frost_ult: 'assets/audio/voice/vo_frost_ult',
     vo_frost_hit: 'assets/audio/voice/vo_frost_hit',
     vo_frost_win: 'assets/audio/voice/vo_frost_win',
+    vo_frost_brilliant: 'assets/audio/voice/vo_frost_brilliant',
     vo_ember_select: 'assets/audio/voice/vo_ember_select',
     vo_ember_atk1: 'assets/audio/voice/vo_ember_atk1',
     vo_ember_atk2: 'assets/audio/voice/vo_ember_atk2',
@@ -65,6 +67,7 @@
     vo_ember_ult: 'assets/audio/voice/vo_ember_ult',
     vo_ember_hit: 'assets/audio/voice/vo_ember_hit',
     vo_ember_win: 'assets/audio/voice/vo_ember_win',
+    vo_ember_brilliant: 'assets/audio/voice/vo_ember_brilliant',
     vo_mob_striker_atk: 'assets/audio/voice/vo_mob_striker_atk',
     vo_mob_striker_die: 'assets/audio/voice/vo_mob_striker_die',
     vo_mob_archer_atk: 'assets/audio/voice/vo_mob_archer_atk',
@@ -84,6 +87,45 @@
     frost_guqin: 'frost',
     ember_artificer: 'ember',
   };
+
+  // Measured durations & climax impact offsets (seconds) for millisecond-accurate Voice-Synced Pacing
+  const VOICE_META = Object.freeze({
+    vo_ink_select: { duration: 1.78, impactAt: 0.97 },
+    vo_ink_atk1: { duration: 1.22, impactAt: 0.0 },
+    vo_ink_atk2: { duration: 0.3, impactAt: 0.0 },
+    vo_ink_skill: { duration: 0.75, impactAt: 0.0 },
+    vo_ink_ult: { duration: 2.25, impactAt: 0.84 },
+    vo_ink_hit: { duration: 0.67, impactAt: 0.0 },
+    vo_ink_win: { duration: 1.18, impactAt: 0.68 },
+    vo_ink_brilliant: { duration: 1.74, impactAt: 0.0 },
+    vo_frost_select: { duration: 1.71, impactAt: 0.98 },
+    vo_frost_atk1: { duration: 0.4, impactAt: 0.0 },
+    vo_frost_atk2: { duration: 0.34, impactAt: 0.0 },
+    vo_frost_skill: { duration: 0.59, impactAt: 0.0 },
+    vo_frost_ult: { duration: 1.65, impactAt: 1.19 },
+    vo_frost_hit: { duration: 0.21, impactAt: 0.0 },
+    vo_frost_win: { duration: 0.96, impactAt: 0.5 },
+    vo_frost_brilliant: { duration: 1.31, impactAt: 0.0 },
+    vo_ember_select: { duration: 1.85, impactAt: 1.02 },
+    vo_ember_atk1: { duration: 0.69, impactAt: 0.0 },
+    vo_ember_atk2: { duration: 0.2, impactAt: 0.0 },
+    vo_ember_skill: { duration: 0.74, impactAt: 0.0 },
+    vo_ember_ult: { duration: 2.52, impactAt: 0.87 },
+    vo_ember_hit: { duration: 0.99, impactAt: 0.0 },
+    vo_ember_win: { duration: 1.25, impactAt: 0.46 },
+    vo_ember_brilliant: { duration: 1.48, impactAt: 0.0 },
+    vo_mob_striker_atk: { duration: 0.3, impactAt: 0.0 },
+    vo_mob_striker_die: { duration: 0.37, impactAt: 0.0 },
+    vo_mob_archer_atk: { duration: 0.29, impactAt: 0.0 },
+    vo_mob_archer_die: { duration: 0.3, impactAt: 0.0 },
+    vo_mob_brute_atk: { duration: 0.6, impactAt: 0.0 },
+    vo_mob_brute_die: { duration: 0.58, impactAt: 0.0 },
+    vo_mob_cinder_atk: { duration: 1.36, impactAt: 0.53 },
+    vo_boss_intro: { duration: 1.85, impactAt: 0.46 },
+    vo_boss_atk: { duration: 0.52, impactAt: 0.0 },
+    vo_boss_die: { duration: 2.03, impactAt: 0.85 },
+    vo_ally_atk: { duration: 0.4, impactAt: 0.0 },
+  });
 
   const BGM_TRACKS = Object.freeze({
     sanctuary: {
@@ -647,6 +689,9 @@
       const prev = this.activeVoices.get(channel);
       if (!prev) return;
       this.activeVoices.delete(channel);
+      if (typeof prev.resolve === 'function') {
+        try { prev.resolve(); } catch (_) {}
+      }
       try {
         if (prev.el) {
           prev.el.pause();
@@ -655,61 +700,106 @@
           const now = this.ctx.currentTime;
           prev.gain.gain.cancelScheduledValues(now);
           prev.gain.gain.setValueAtTime(Math.max(0.0001, prev.gain.gain.value), now);
-          prev.gain.gain.linearRampToValueAtTime(0.0001, now + 0.04);
-          prev.src.stop(now + 0.05);
+          prev.gain.gain.linearRampToValueAtTime(0.0001, now + 0.045);
+          prev.src.stop(now + 0.055);
         }
       } catch (_) {}
     }
 
-    _playVoiceClip(id, { channel = 'hero', priority = 1, gain = 0.88, pan = 0, force = false, cooldownMs = 520, duckDepth = 0.72, duckHold = 0.45 } = {}) {
-      if (this.muted || !VOICE_MANIFEST[id]) return false;
-      const ctx = this.ensureContext();
-      if (!ctx) return false;
+    stopAllVoices() {
+      this._stopVoiceChannel('hero');
+      this._stopVoiceChannel('mob');
+    }
 
+    waitForVoice(channel = 'hero', maxMs = 2400) {
+      if (this.muted) return Promise.resolve();
+      const active = this.activeVoices.get(channel);
+      if (!active) return Promise.resolve();
+      const remaining = Math.max(0, active.endsAt - Date.now());
+      if (remaining <= 25) return Promise.resolve();
+      const cap = Math.min(remaining + 40, maxMs);
+      return new Promise((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(finish, cap);
+        if (active.donePromise) {
+          active.donePromise.then(finish);
+        }
+      });
+    }
+
+    _playVoiceClip(id, { channel = 'hero', priority = 1, gain = 0.88, pan = 0, force = false, cooldownMs = 520, duckDepth = 0.72, duckHold = 0.45 } = {}) {
+      if (this.muted || !VOICE_MANIFEST[id]) return null;
+      const ctx = this.ensureContext();
+      if (!ctx) return null;
+
+      const meta = VOICE_META[id] || { duration: 1.0, impactAt: 0 };
       const nowMs = Date.now();
       const prev = this.activeVoices.get(channel);
       const isPlaying = prev && nowMs < prev.endsAt;
 
       if (!force) {
-        if (isPlaying && prev.priority >= priority) return false;
-        if (nowMs - (this.lastVoiceAt[channel] || 0) < cooldownMs && (!prev || prev.priority >= priority)) return false;
+        if (isPlaying && prev.priority >= priority) return null;
+        if (nowMs - (this.lastVoiceAt[channel] || 0) < cooldownMs && (!prev || prev.priority >= priority)) return null;
       }
 
-      this._stopVoiceChannel(channel);
-      if (priority >= 4) {
-        this._stopVoiceChannel('mob');
+      // Dramatic / priority >= 3 lines silence BOTH channels so voices never clash!
+      if (priority >= 3) {
+        this.stopAllVoices();
+      } else {
+        this._stopVoiceChannel(channel);
       }
       this.lastVoiceAt[channel] = nowMs;
 
       if (duckDepth < 0.99) {
-        this.duckBgm(duckDepth, duckHold, 0.36);
+        this.duckBgm(duckDepth, Math.max(duckHold, meta.duration * 0.75), 0.34);
       }
+
+      let resolveDone = null;
+      const donePromise = new Promise((r) => {
+        resolveDone = r;
+      });
+      const finishEntry = (entry) => {
+        const cur = this.activeVoices.get(channel);
+        if (cur === entry) this.activeVoices.delete(channel);
+        if (resolveDone) resolveDone();
+      };
 
       const local = this.localVoiceClips?.get(id);
       if (local && !local.error) {
         const clip = local.cloneNode();
         clip.currentTime = 0;
         clip.volume = Math.min(1, gain);
-        const estMs = Math.max(700, (local.duration && isFinite(local.duration) ? local.duration * 1000 : 1200));
-        this.activeVoices.set(channel, { el: clip, priority, endsAt: nowMs + estMs });
-        clip.play().catch(() => {});
-        return true;
+        const durSec = local.duration && isFinite(local.duration) ? local.duration : meta.duration;
+        const entry = { el: clip, priority, endsAt: nowMs + Math.ceil(durSec * 1000), donePromise, resolve: resolveDone };
+        clip.onended = () => finishEntry(entry);
+        clip.onerror = () => finishEntry(entry);
+        this.activeVoices.set(channel, entry);
+        clip.play().catch(() => finishEntry(entry));
+        return { played: true, id, duration: durSec, impactAt: meta.impactAt };
       }
 
       const buf = this.voiceBuffers.get(id);
       if (!buf) {
-        // Fallback: if audio buffer is still decoding (e.g. very first click), play once via HTMLAudioElement!
         if (typeof Audio !== 'undefined') {
           try {
             const ext = this._canPlayOgg() ? '.ogg' : '.mp3';
             const el = new Audio(VOICE_MANIFEST[id] + ext);
             el.volume = Math.min(1, gain);
-            this.activeVoices.set(channel, { el, priority, endsAt: nowMs + 1300 });
-            el.play().catch(() => {});
-            return true;
+            const entry = { el, priority, endsAt: nowMs + Math.ceil(meta.duration * 1000), donePromise, resolve: resolveDone };
+            el.onended = () => finishEntry(entry);
+            el.onerror = () => finishEntry(entry);
+            this.activeVoices.set(channel, entry);
+            el.play().catch(() => finishEntry(entry));
+            return { played: true, id, duration: meta.duration, impactAt: meta.impactAt };
           } catch (_) {}
         }
-        return false;
+        return null;
       }
 
       const now = ctx.currentTime;
@@ -731,19 +821,17 @@
         g.connect(dest);
       }
 
-      const durMs = Math.ceil((buf.duration || 1.0) * 1000);
-      this.activeVoices.set(channel, { src, gain: g, priority, endsAt: nowMs + durMs });
-      src.onended = () => {
-        const cur = this.activeVoices.get(channel);
-        if (cur && cur.src === src) this.activeVoices.delete(channel);
-      };
+      const durSec = buf.duration || meta.duration;
+      const entry = { src, gain: g, priority, endsAt: nowMs + Math.ceil(durSec * 1000), donePromise, resolve: resolveDone };
+      this.activeVoices.set(channel, entry);
+      src.onended = () => finishEntry(entry);
       src.start(now);
-      return true;
+      return { played: true, id, duration: durSec, impactAt: meta.impactAt };
     }
 
     playHeroVoice(heroId, cue, { pan = 0, force = false, chance = 1.0 } = {}) {
-      if (this.muted) return false;
-      if (!force && chance < 1.0 && Math.random() > chance) return false;
+      if (this.muted) return null;
+      if (!force && chance < 1.0 && Math.random() > chance) return null;
       const prefix = HERO_VOICE_PREFIX[heroId] || 'ink';
       let clipId = null;
       let priority = 1;
@@ -756,20 +844,20 @@
         clipId = `vo_${prefix}_select`;
         priority = 3;
         gain = 0.92;
-        cooldownMs = 200;
-        duckDepth = 0.65;
-        duckHold = 0.8;
+        cooldownMs = 150;
+        duckDepth = 0.62;
+        duckHold = 1.0;
       } else if (cue === 'atk') {
         this.heroAtkVoiceIdx = (this.heroAtkVoiceIdx + 1) % 2;
         clipId = `vo_${prefix}_atk${this.heroAtkVoiceIdx + 1}`;
         priority = 1;
         gain = 0.84;
-        cooldownMs = 650;
+        cooldownMs = 680;
       } else if (cue === 'skill') {
         clipId = `vo_${prefix}_skill`;
         priority = 2;
         gain = 0.9;
-        cooldownMs = 450;
+        cooldownMs = 420;
         duckDepth = 0.72;
         duckHold = 0.5;
       } else if (cue === 'ult') {
@@ -777,8 +865,15 @@
         priority = 4;
         gain = 1.0;
         cooldownMs = 0;
-        duckDepth = 0.38;
-        duckHold = 1.25;
+        duckDepth = 0.35;
+        duckHold = 1.8;
+      } else if (cue === 'brilliant') {
+        clipId = `vo_${prefix}_brilliant`;
+        priority = 3;
+        gain = 0.95;
+        cooldownMs = 200;
+        duckDepth = 0.58;
+        duckHold = 0.9;
       } else if (cue === 'hit') {
         clipId = `vo_${prefix}_hit`;
         priority = 2;
@@ -787,12 +882,12 @@
       } else if (cue === 'win') {
         clipId = `vo_${prefix}_win`;
         priority = 3;
-        gain = 0.92;
-        cooldownMs = 300;
-        duckDepth = 0.62;
-        duckHold = 0.85;
+        gain = 0.94;
+        cooldownMs = 0;
+        duckDepth = 0.55;
+        duckHold = 1.0;
       }
-      if (!clipId) return false;
+      if (!clipId) return null;
       return this._playVoiceClip(clipId, { channel: 'hero', priority, gain, pan, force, cooldownMs, duckDepth, duckHold });
     }
 
@@ -991,5 +1086,5 @@
     }
   }
 
-  return { SoundEngine, BGM_TRACKS, SFX_MANIFEST, VOICE_MANIFEST };
+  return { SoundEngine, BGM_TRACKS, SFX_MANIFEST, VOICE_MANIFEST, VOICE_META };
 });

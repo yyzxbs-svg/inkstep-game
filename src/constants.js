@@ -17,6 +17,8 @@
     PILLAR: 1,
     ABYSS: 2,
     THUNDER: 3, // Special board affix tile: triggers lightning strike (+2 DMG) when any enemy lands/is pushed onto it
+    STAR: 4, // 天元星位: player steps on it for +2 momentum & +1 shield; enemies can snuff it out
+    JAR: 5, // 爆墨坛: destructible tactical jar — strike or slam enemy into it for 2 DMG cross blast + knockback
   });
 
   const DIRS = Object.freeze([
@@ -440,6 +442,9 @@
       id: 'striker',
       name: '步卒',
       glyph: '卒',
+      chessTag: '车卒',
+      ruleShort: '同直道必疾冲 2 格',
+      weakness: '疾冲后露背，侧/背击打 +1 破绽伤',
       maxHp: 2,
       damage: 1,
       push: 0,
@@ -447,12 +452,15 @@
       score: 40,
       gold: 8,
       accent: '#3B3632',
-      summary: '远距可疾步 2 格追进，贴身后锁定挥砍（1 伤），挥空后立即追步',
+      summary: '直道距离≥2时疾冲2格（冲后露背，侧背砍+1伤）；贴身后锁定挥砍（1伤）',
     },
     archer: {
       id: 'archer',
       name: '弩手',
       glyph: '弩',
+      chessTag: '穿弩',
+      ruleShort: '寻直线瞄准 · 贴脸后撤',
+      weakness: '箭矢必误伤前排友军，可移位借刀诱杀',
       maxHp: 1,
       damage: 1,
       push: 0,
@@ -460,12 +468,15 @@
       score: 50,
       gold: 10,
       accent: '#2B4C59',
-      summary: '同列/同行无遮挡时锁定直线穿射（1 伤，可误伤友军）',
+      summary: '寻同行/同列直线狙击（会误伤前排友军）；被贴脸时优先后撤1格拉距',
     },
     brute: {
       id: 'brute',
       name: '铁卫',
       glyph: '卫',
+      chessTag: '重盾',
+      ruleShort: '正面金盾 · 重劈击退',
+      weakness: '正面普攻格挡1伤；绕侧/背直接破甲 +1 伤',
       maxHp: 3,
       damage: 2,
       push: 1,
@@ -473,12 +484,15 @@
       score: 70,
       gold: 14,
       accent: '#6E3B2B',
-      summary: '贴身后锁定重劈（2 伤并击退 1 格），重劈后需喘息 1 回合',
+      summary: '正面金盾格挡1点普攻（绕侧背破甲+1伤）；贴身重劈2伤并击退1格',
     },
     cinder: {
       id: 'cinder',
       name: '火傀',
       glyph: '爆',
+      chessTag: '爆傀',
+      ruleShort: '贴身自爆 · 击杀提前连爆',
+      weakness: '被击杀或撞墙立刻提前引爆，炸伤十字敌兵 2 血！',
       maxHp: 2,
       damage: 1,
       push: 1,
@@ -486,12 +500,15 @@
       score: 65,
       gold: 12,
       accent: '#B83A28',
-      summary: '贴身后蓄势十字引爆（四周 1 伤并击退 1 格，自身毁灭）',
+      summary: '贴身蓄势十字自爆；被击杀或撞墙也会立刻引爆，重伤周围敌军 2 点并击退！',
     },
     boss: {
       id: 'boss',
       name: '墨王',
       glyph: '王',
+      chessTag: '双势王',
+      ruleShort: '奇回合车势 · 偶回合象势',
+      weakness: '招式交替公开可提前卡位，逼渊撞击伤 2 血',
       maxHp: 5,
       damage: 2,
       push: 1,
@@ -499,7 +516,7 @@
       score: 250,
       gold: 40,
       accent: '#8F641D',
-      summary: '直线 3 格墨浪斩或斜向十字斩（2 伤击退）；免疫坠渊（改为撞击 2 伤）',
+      summary: '奇回合「车势·直线3格墨浪」、偶回合「象势·四隅落阵」交替；抗渊改为撞击2伤',
     },
   });
 

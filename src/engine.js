@@ -121,16 +121,26 @@
   }
 
   function isWalkableFloor(board, x, y) {
-    return inBounds(x, y) && (board[y][x] === TILE.FLOOR || board[y][x] === TILE.THUNDER);
+    if (!inBounds(x, y)) return false;
+    const t = board[y][x];
+    return t === TILE.FLOOR || t === TILE.THUNDER || t === TILE.STAR;
   }
 
-  // Verify all walkable FLOOR/THUNDER tiles are connected via orthogonal steps
+  function getCardinalDir(ax, ay, bx, by) {
+    const rx = bx - ax;
+    const ry = by - ay;
+    if (rx === 0 && ry === 0) return { dx: 0, dy: 1 };
+    if (Math.abs(rx) >= Math.abs(ry)) return { dx: Math.sign(rx), dy: 0 };
+    return { dx: 0, dy: Math.sign(ry) };
+  }
+
+  // Verify all walkable FLOOR/THUNDER/STAR tiles are connected via orthogonal steps
   function areAllFloorsConnected(board) {
     let start = null;
     let totalFloor = 0;
     for (let y = 0; y < BOARD_SIZE; y++) {
       for (let x = 0; x < BOARD_SIZE; x++) {
-        if (board[y][x] === TILE.FLOOR || board[y][x] === TILE.THUNDER) {
+        if (isWalkableFloor(board, x, y)) {
           totalFloor++;
           if (!start) start = { x, y };
         }
@@ -292,10 +302,28 @@
     return bestCandidate ? { x: bestCandidate.x, y: bestCandidate.y } : null;
   }
 
-  // Always compute an actual movement step for an enemy (never returns 'attack' — used for pursuit & move resolution)
+  // Always compute an actual movement step for an enemy (transparent chess rules + dynamic counterplay!)
   function computeEnemyMoveStep(state, enemy) {
     const p = state.player;
     if (enemy.type === 'archer') {
+      const curDist = manhattan(enemy.x, enemy.y, p.x, p.y);
+      // Chess rule: Archer retreats 1 tile if player closes into melee range!
+      if (curDist === 1) {
+        let bestRetreat = null;
+        for (const d of DIRS) {
+          const nx = enemy.x + d.dx;
+          const ny = enemy.y + d.dy;
+          if (!isWalkableFloor(state.board, nx, ny) || getUnitAt(state, nx, ny)) continue;
+          const nd = manhattan(nx, ny, p.x, p.y);
+          const aligned = (nx === p.x || ny === p.y) && hasClearLine(state.board, nx, ny, p.x, p.y) ? 2 : 0;
+          const score = nd * 3 + aligned;
+          if (!bestRetreat || score > bestRetreat.score) {
+            bestRetreat = { x: nx, y: ny, score, retreating: true };
+          }
+        }
+        if (bestRetreat) return bestRetreat;
+      }
+
       const step = findBfsNextStep(
         state,
         enemy,
@@ -312,6 +340,17 @@
       return step;
     }
 
+    // Chess rule: Striker on same straight line prefers charging straight down that line
+    if (enemy.type === 'striker' && (enemy.x === p.x || enemy.y === p.y)) {
+      const dx = Math.sign(p.x - enemy.x);
+      const dy = Math.sign(p.y - enemy.y);
+      const nx = enemy.x + dx;
+      const ny = enemy.y + dy;
+      if (isWalkableFloor(state.board, nx, ny) && !getUnitAt(state, nx, ny)) {
+        return { x: nx, y: ny, straightCharge: true };
+      }
+    }
+
     return findBfsNextStep(
       state,
       enemy,
@@ -320,60 +359,214 @@
     );
   }
 
+  function previewEnemyMovePath(state, enemy, firstStep, maxSteps) {
+    if (!firstStep) return [];
+    const path = [{ x: firstStep.x, y: firstStep.y }];
+    if (maxSteps <= 1) return path;
+    const p = state.player;
+    if (manhattan(firstStep.x, firstStep.y, p.x, p.y) <= 1) return path;
+    const dx = firstStep.x - enemy.x;
+    const dy = firstStep.y - enemy.y;
+    const nx = firstStep.x + dx;
+    const ny = firstStep.y + dy;
+    if (isWalkableFloor(state.board, nx, ny) && !getUnitAt(state, nx, ny)) {
+      path.push({ x: nx, y: ny });
+    }
+    return path;
+  }
+
   function computeSingleEnemyIntent(state, enemy) {
     const p = state.player;
     const dist = manhattan(enemy.x, enemy.y, p.x, p.y);
     const dx = Math.sign(p.x - enemy.x);
     const dy = Math.sign(p.y - enemy.y);
+    const colNames = ['一', '二', '三', '四', '五', '六'];
+    const rowNames = ['甲', '乙', '丙', '丁', '戊', '己'];
 
     if (enemy.type === 'striker') {
       if (dist === 1) {
-        return { type: 'attack', pattern: 'melee', dx, dy, damage: ENEMY_TYPES.striker.damage };
+        return {
+          type: 'attack',
+          pattern: 'melee',
+          dx,
+          dy,
+          damage: ENEMY_TYPES.striker.damage,
+          reason: '贴身挥砍（推退可打断）',
+        };
       }
     } else if (enemy.type === 'brute') {
       if (dist === 1) {
-        return { type: 'attack', pattern: 'cleave', dx, dy, damage: ENEMY_TYPES.brute.damage, push: 1 };
+        return {
+          type: 'attack',
+          pattern: 'cleave',
+          dx,
+          dy,
+          damage: ENEMY_TYPES.brute.damage,
+          push: 1,
+          reason: '重劈击退（绕侧背可破盾+1）',
+        };
       }
     } else if (enemy.type === 'cinder') {
       if (dist === 1) {
-        return { type: 'attack', pattern: 'detonate', dx: 0, dy: 0, damage: ENEMY_TYPES.cinder.damage, push: 1 };
+        return {
+          type: 'attack',
+          pattern: 'detonate',
+          dx: 0,
+          dy: 0,
+          damage: ENEMY_TYPES.cinder.damage,
+          push: 1,
+          reason: '十字自爆（推入敌群或击杀连爆！）',
+        };
       }
     } else if (enemy.type === 'archer') {
+      if (
+        (enemy.x === p.x || enemy.y === p.y) &&
+        dist >= 2 &&
+        hasClearLine(state.board, enemy.x, enemy.y, p.x, p.y) &&
+        isLineClearOfUnits(state, enemy.x, enemy.y, p.x, p.y)
+      ) {
+        return {
+          type: 'attack',
+          pattern: 'ray',
+          dx,
+          dy,
+          damage: ENEMY_TYPES.archer.damage,
+          reason: '直线穿射（会误伤前排友军！）',
+        };
+      }
+      const step = computeEnemyMoveStep(state, enemy);
+      if (step) {
+        const reason = step.retreating
+          ? '贴脸受迫 · 后撤 1 格拉距'
+          : step.y === p.y
+          ? `寻线瞄准第${rowNames[p.y]}行`
+          : step.x === p.x
+          ? `寻线瞄准第${colNames[p.x]}列`
+          : '移位寻找直线射界';
+        return { type: 'move', toX: step.x, toY: step.y, steps: 1, path: [{ x: step.x, y: step.y }], reason };
+      }
       if (
         (enemy.x === p.x || enemy.y === p.y) &&
         hasClearLine(state.board, enemy.x, enemy.y, p.x, p.y) &&
         isLineClearOfUnits(state, enemy.x, enemy.y, p.x, p.y)
       ) {
-        return { type: 'attack', pattern: 'ray', dx, dy, damage: ENEMY_TYPES.archer.damage };
+        return {
+          type: 'attack',
+          pattern: 'ray',
+          dx,
+          dy,
+          damage: ENEMY_TYPES.archer.damage,
+          reason: '无路可退 · 近距放箭',
+        };
+      }
+      return { type: 'wait', reason: '射界受阻 · 原地待机' };
+    } else if (enemy.type === 'boss') {
+      const stance = (state.turn || 1) % 2 === 1 ? 'rook' : 'bishop';
+      const nextStance = stance === 'rook' ? 'bishop' : 'rook';
+      const canSurge =
+        (enemy.x === p.x || enemy.y === p.y) &&
+        dist <= 3 &&
+        hasClearLine(state.board, enemy.x, enemy.y, p.x, p.y);
+      const canDiag = Math.abs(enemy.x - p.x) === 1 && Math.abs(enemy.y - p.y) === 1;
+
+      if (stance === 'rook' && canSurge) {
+        return {
+          type: 'attack',
+          pattern: 'boss_surge',
+          dx,
+          dy,
+          damage: ENEMY_TYPES.boss.damage,
+          push: 1,
+          stance,
+          nextStance,
+          reason: '车势 · 直线3格墨浪（下回转象势）',
+        };
+      }
+      if (stance === 'bishop' && canDiag) {
+        return {
+          type: 'attack',
+          pattern: 'boss_diag',
+          dx: 0,
+          dy: 0,
+          damage: ENEMY_TYPES.boss.damage,
+          push: 1,
+          stance,
+          nextStance,
+          reason: '象势 · 四隅斜斩（下回转车势）',
+        };
+      }
+      if (canSurge) {
+        return {
+          type: 'attack',
+          pattern: 'boss_surge',
+          dx,
+          dy,
+          damage: ENEMY_TYPES.boss.damage,
+          push: 1,
+          stance,
+          nextStance,
+          reason: '车势 · 直线3格墨浪',
+        };
+      }
+      if (canDiag) {
+        return {
+          type: 'attack',
+          pattern: 'boss_diag',
+          dx: 0,
+          dy: 0,
+          damage: ENEMY_TYPES.boss.damage,
+          push: 1,
+          stance,
+          nextStance,
+          reason: '象势 · 四隅斜斩',
+        };
       }
       const step = computeEnemyMoveStep(state, enemy);
       return step
-        ? { type: 'move', toX: step.x, toY: step.y, steps: 1 }
-        : { type: 'wait' };
-    } else if (enemy.type === 'boss') {
-      if (
-        (enemy.x === p.x || enemy.y === p.y) &&
-        dist <= 3 &&
-        hasClearLine(state.board, enemy.x, enemy.y, p.x, p.y)
-      ) {
-        return { type: 'attack', pattern: 'boss_surge', dx, dy, damage: ENEMY_TYPES.boss.damage, push: 1 };
-      }
-      if (Math.abs(enemy.x - p.x) === 1 && Math.abs(enemy.y - p.y) === 1) {
-        return { type: 'attack', pattern: 'boss_diag', dx: 0, dy: 0, damage: ENEMY_TYPES.boss.damage, push: 1 };
-      }
+        ? {
+            type: 'move',
+            toX: step.x,
+            toY: step.y,
+            steps: 1,
+            path: [{ x: step.x, y: step.y }],
+            stance,
+            nextStance,
+            reason: stance === 'rook' ? '车势寻直道 · 逼近 1 格' : '象势寻斜角 · 逼近 1 格',
+          }
+        : { type: 'wait', stance, nextStance, reason: '蓄势观阵' };
     }
 
     const step = computeEnemyMoveStep(state, enemy);
-    const rushSteps = enemy.type === 'striker' && dist >= 3 ? 2 : 1;
-    return step
-      ? { type: 'move', toX: step.x, toY: step.y, steps: rushSteps }
-      : { type: 'wait' };
+    const alignedStraight = enemy.x === p.x || enemy.y === p.y;
+    const rushSteps = enemy.type === 'striker' && (dist >= 3 || (alignedStraight && dist >= 2)) ? 2 : 1;
+    const path = previewEnemyMovePath(state, enemy, step, rushSteps);
+    const finalStep = path.length > 0 ? path[path.length - 1] : step;
+
+    let reason = '逼近 1 格';
+    if (enemy.type === 'striker') {
+      reason = path.length >= 2 ? '直道疾冲 2 格（停后露背破绽）' : '步步紧逼 1 格';
+    } else if (enemy.type === 'brute') {
+      reason = '举盾推进（绕侧背可破甲+1）';
+    } else if (enemy.type === 'cinder') {
+      reason = '贴身寻爆（击杀可提前连爆！）';
+    }
+
+    return finalStep
+      ? { type: 'move', toX: finalStep.x, toY: finalStep.y, steps: path.length || rushSteps, path, reason }
+      : { type: 'wait', reason: '受阻待机' };
   }
 
   function refreshEnemyIntents(state) {
     const alive = getLivingEnemies(state);
+    const p = state.player;
     alive.forEach((enemy, idx) => {
       enemy.order = idx + 1;
+      if (enemy.type === 'brute') {
+        enemy.shieldDir = getCardinalDir(enemy.x, enemy.y, p.x, p.y);
+      }
+      if (enemy.type === 'boss') {
+        enemy.stance = (state.turn || 1) % 2 === 1 ? 'rook' : 'bishop';
+      }
       enemy.intent = computeSingleEnemyIntent(state, enemy);
     });
   }
@@ -523,6 +716,9 @@
           hp: spec.maxHp + extraHp,
           maxHp: spec.maxHp + extraHp,
           heavy: Boolean(spec.heavy),
+          isCommander: Boolean(isElite && idx === 0),
+          exposed: false,
+          shieldDir: null,
           order: idx + 1,
           intent: null,
         });
@@ -545,12 +741,77 @@
         }
       }
 
+      // Place 1-2 interactive Explosive Ink Jars ("爆墨坛") for domino chain tactics!
+      let jarsPlaced = 0;
+      const targetJars = floor >= 2 ? 2 : 1;
+      for (const c of terrainCandidates) {
+        if (jarsPlaced >= targetJars) break;
+        if (
+          board[c.y][c.x] === TILE.FLOOR &&
+          !occupied.has(`${c.x},${c.y}`) &&
+          c.x >= 1 && c.x <= 4 && c.y >= 1 && c.y <= 4 &&
+          manhattan(c.x, c.y, px, py) >= 2
+        ) {
+          board[c.y][c.x] = TILE.JAR;
+          if (areAllFloorsConnected(board)) {
+            jarsPlaced++;
+          } else {
+            board[c.y][c.x] = TILE.FLOOR;
+          }
+        }
+      }
+
+      // Place 1-2 Strategic Star Eyes ("天元星位") to contest for +2 Momentum & +1 Shield!
+      let starsPlaced = 0;
+      const targetStars = floor >= 3 ? 2 : 1;
+      for (const c of terrainCandidates) {
+        if (starsPlaced >= targetStars) break;
+        if (
+          board[c.y][c.x] === TILE.FLOOR &&
+          !occupied.has(`${c.x},${c.y}`) &&
+          c.x >= 1 && c.x <= 4 && c.y >= 1 && c.y <= 4 &&
+          manhattan(c.x, c.y, px, py) >= 2
+        ) {
+          board[c.y][c.x] = TILE.STAR;
+          starsPlaced++;
+        }
+      }
+
       const nextState = cloneState(baseState);
       nextState.floor = floor;
       nextState.affix = affixId;
       nextState.isEliteFloor = isElite;
-      nextState.floorTitle = (nodeMeta && nodeMeta.title) || (isElite ? `精英 · ${config.title}` : config.title);
-      nextState.floorSubtitle = (nodeMeta && nodeMeta.subtitle) || (BOARD_AFFIXES[affixId] && affixId !== 'none' ? `${BOARD_AFFIXES[affixId].name} · ${BOARD_AFFIXES[affixId].tag}` : config.subtitle);
+      nextState.objective = isElite ? 'assassinate' : 'clear_all';
+      nextState.usedExtraTurnThisRound = false;
+      nextState.usedOpeningShift = false;
+      nextState.openingSpots = [{ x: px, y: py }];
+      for (const d of [
+        { dx: -1, dy: 0 },
+        { dx: 1, dy: 0 },
+        { dx: 0, dy: 1 },
+        { dx: -1, dy: 1 },
+        { dx: 1, dy: 1 },
+      ]) {
+        if (nextState.openingSpots.length >= 3) break;
+        const ox = px + d.dx;
+        const oy = py + d.dy;
+        if (
+          inBounds(ox, oy) &&
+          board[oy][ox] === TILE.FLOOR &&
+          !occupied.has(`${ox},${oy}`) &&
+          enemies.every((e) => manhattan(ox, oy, e.x, e.y) >= 2)
+        ) {
+          nextState.openingSpots.push({ x: ox, y: oy });
+        }
+      }
+      nextState.floorTitle = (nodeMeta && nodeMeta.title) || (isElite ? `斩首 · ${config.title}` : config.title);
+      nextState.floorSubtitle =
+        (nodeMeta && nodeMeta.subtitle) ||
+        (isElite
+          ? '斩首令：击杀带冠主将即破阵！'
+          : BOARD_AFFIXES[affixId] && affixId !== 'none'
+          ? `${BOARD_AFFIXES[affixId].name} · ${BOARD_AFFIXES[affixId].tag}`
+          : config.subtitle);
       nextState.isBossFloor = isActBoss;
       nextState.board = board;
       nextState.enemies = enemies;
@@ -986,6 +1247,8 @@
       const occ = getUnitAt(state, nx, ny);
       if (occ && occ.id !== 'player' && !occ.isAlly) {
         actions.push({ type: 'strike', x: nx, y: ny, dx: d.dx, dy: d.dy, targetId: occ.id });
+      } else if (!occ && state.board[ny][nx] === TILE.JAR) {
+        actions.push({ type: 'strike_jar', x: nx, y: ny, dx: d.dx, dy: d.dy });
       } else if (!occ && isWalkableFloor(state.board, nx, ny)) {
         actions.push({ type: 'move', x: nx, y: ny, dx: d.dx, dy: d.dy });
       }
@@ -1116,9 +1379,91 @@
 
     if (killed && target.id !== 'player' && !target.isAlly) {
       registerEnemyKill(state, target, meta, events);
+      // Chess rule: Killing a Cinder puppet (non-abyss, non-self-destruct) triggers immediate chain detonation!
+      if (
+        target.type === 'cinder' &&
+        meta.cause !== 'abyss' &&
+        meta.cause !== 'detonate' &&
+        (meta.chainDepth || 0) < 3
+      ) {
+        triggerCinderDeathBlast(state, target, events, (meta.chainDepth || 0) + 1);
+      }
     }
 
     return { dealt: dmg, killed, blocked };
+  }
+
+  function triggerCinderDeathBlast(state, cinder, events, depth = 1) {
+    events.push({
+      type: 'cinder_chain_boom',
+      enemyId: cinder.id,
+      x: cinder.x,
+      y: cinder.y,
+    });
+    for (const d of DIRS) {
+      const tx = cinder.x + d.dx;
+      const ty = cinder.y + d.dy;
+      if (!inBounds(tx, ty)) continue;
+      if (state.board[ty][tx] === TILE.JAR) {
+        detonateInkJar(state, tx, ty, events, depth + 1);
+        continue;
+      }
+      const occ = getUnitAt(state, tx, ty);
+      if (occ && occ.id !== 'player' && !occ.isAlly && occ.hp > 0) {
+        applyDamage(
+          state,
+          occ,
+          2,
+          { cause: 'cinder_chain', source: cinder.id, friendlyFire: true, chainDepth: depth },
+          events
+        );
+        if (occ.hp > 0) {
+          pushUnit(state, occ, d.dx, d.dy, 1, { source: cinder.id, friendlyFire: true, chainDepth: depth }, events, depth);
+        }
+      }
+    }
+  }
+
+  function detonateInkJar(state, jx, jy, events, depth = 1) {
+    if (!inBounds(jx, jy) || state.board[jy][jx] !== TILE.JAR || depth > 4) return;
+    state.board[jy][jx] = TILE.FLOOR;
+    events.push({ type: 'jar_explode', x: jx, y: jy });
+    for (const d of DIRS) {
+      const tx = jx + d.dx;
+      const ty = jy + d.dy;
+      if (!inBounds(tx, ty)) continue;
+      if (state.board[ty][tx] === TILE.JAR) {
+        detonateInkJar(state, tx, ty, events, depth + 1);
+        continue;
+      }
+      const occ = getUnitAt(state, tx, ty);
+      if (occ && occ.id !== 'player' && !occ.isAlly && occ.hp > 0) {
+        applyDamage(
+          state,
+          occ,
+          2,
+          { cause: 'jar_explode', source: 'ink_jar', chainDepth: depth },
+          events
+        );
+        if (occ.hp > 0) {
+          pushUnit(state, occ, d.dx, d.dy, 1, { source: 'ink_jar', chainDepth: depth }, events, depth);
+        }
+      }
+    }
+  }
+
+  function claimStarIfPlayer(state, events) {
+    const p = state.player;
+    if (p.hp <= 0 || !inBounds(p.x, p.y)) return false;
+    if (state.board[p.y][p.x] === TILE.STAR) {
+      state.board[p.y][p.x] = TILE.FLOOR;
+      p.momentum = Math.min(3, (p.momentum || 0) + 2);
+      p.shield = Math.min(3, (p.shield || 0) + 1);
+      state.score += 35;
+      events.push({ type: 'star_claim', x: p.x, y: p.y, momentum: p.momentum, shield: p.shield });
+      return true;
+    }
+    return false;
   }
 
   function registerEnemyKill(state, enemy, meta, events) {
@@ -1205,6 +1550,12 @@
       if (unit.hp <= 0) break;
       const nx = unit.x + dx;
       const ny = unit.y + dy;
+
+      // Explosive Ink Jar shatter on slam!
+      if (inBounds(nx, ny) && state.board[ny][nx] === TILE.JAR) {
+        detonateInkJar(state, nx, ny, events, depth + 1);
+        break;
+      }
 
       // Wall or Pillar slam
       if (!inBounds(nx, ny) || state.board[ny][nx] === TILE.PILLAR) {
@@ -1521,6 +1872,21 @@
       p.y = matched.y;
       p.momentum = Math.max(0, (p.momentum || 0) - 1);
       events.push({ type: 'player_move', fromX, fromY, toX: p.x, toY: p.y });
+      claimStarIfPlayer(state, events);
+    } else if (matched.type === 'strike_jar') {
+      p.momentum = Math.min(3, (p.momentum || 0) + 1);
+      events.push({
+        type: 'player_strike',
+        fromX: p.x,
+        fromY: p.y,
+        toX: matched.x,
+        toY: matched.y,
+        dx: matched.dx,
+        dy: matched.dy,
+        targetId: null,
+        empowered: false,
+      });
+      detonateInkJar(state, matched.x, matched.y, events, 1);
     } else if (matched.type === 'guard') {
       const shieldGain = hasRelic(state, 'jade_guard') ? 2 : 1;
       p.shield = Math.max(p.shield, shieldGain);
@@ -1528,8 +1894,28 @@
     } else if (matched.type === 'strike') {
       const target = getEnemyById(state, matched.targetId);
       const empowered = (p.momentum || 0) >= 3;
-      const strikeDmg = empowered ? 2 : 1;
+      let strikeDmg = empowered ? 2 : 1;
       const pushDist = getPushDistance(state) + (empowered ? 1 : 0);
+      let flankBonus = false;
+      let shieldBlocked = false;
+
+      if (target && target.hp > 0 && !empowered) {
+        if (target.type === 'brute' && target.shieldDir) {
+          const isFront = matched.dx === -target.shieldDir.dx && matched.dy === -target.shieldDir.dy;
+          if (isFront) {
+            strikeDmg = 0;
+            shieldBlocked = true;
+          } else {
+            strikeDmg += 1;
+            flankBonus = true;
+          }
+        } else if (target.type === 'striker' && target.exposed) {
+          strikeDmg += 1;
+          flankBonus = true;
+          target.exposed = false;
+        }
+      }
+
       if (empowered) {
         p.momentum = 0;
       } else {
@@ -1545,9 +1931,18 @@
         dy: matched.dy,
         targetId: matched.targetId,
         empowered,
+        flankBonus,
+        shieldBlocked,
       });
       if (target && target.hp > 0) {
-        applyDamage(state, target, strikeDmg, { cause: 'strike', source: 'player' }, events);
+        if (shieldBlocked) {
+          events.push({ type: 'enemy_shield_block', targetId: target.id, x: target.x, y: target.y });
+        } else {
+          if (flankBonus) {
+            events.push({ type: 'flank_break', targetId: target.id, x: target.x, y: target.y, bonus: 1 });
+          }
+          applyDamage(state, target, strikeDmg, { cause: flankBonus ? 'flank_strike' : 'strike', source: 'player' }, events);
+        }
         if (target.hp > 0) {
           pushUnit(state, target, matched.dx, matched.dy, pushDist, { source: 'player' }, events);
         }
@@ -1574,6 +1969,7 @@
             events.push({ type: 'synergy_trigger', path: 'hunt', x: p.x, y: p.y });
           }
           events.push({ type: 'hero_swap', fromX, fromY, toX: tx, toY: ty, targetId: target.id });
+          claimStarIfPlayer(state, events);
           applyDamage(state, target, shadowBonus ? 2 : 1, { cause: 'swap', source: 'player' }, events);
           if (target.hp > 0 && state.board[target.y][target.x] === TILE.THUNDER) {
             events.push({ type: 'thunder_strike', targetId: target.id, x: target.x, y: target.y, dmg: 2 });
@@ -1584,6 +1980,7 @@
         p.x = matched.x;
         p.y = matched.y;
         events.push({ type: 'hero_leap', fromX, fromY, toX: p.x, toY: p.y });
+        claimStarIfPlayer(state, events);
         let hitAny = false;
         const pushDist = getPushDistance(state);
         for (const d of DIRS) {
@@ -1624,6 +2021,7 @@
           dy: matched.dy,
           piercedIds: matched.piercedIds,
         });
+        claimStarIfPlayer(state, events);
         matched.piercedIds.forEach((eid, idx) => {
           const target = getEnemyById(state, eid);
           if (target && target.hp > 0) {
@@ -1733,6 +2131,61 @@
 
     const playerPhaseCount = events.length;
 
+    // Elite Assassination check: if Commander died, minions immediately rout!
+    if (state.objective === 'assassinate' && state.player.hp > 0) {
+      const commander = state.enemies.find((e) => e.isCommander);
+      if (commander && commander.hp <= 0 && getLivingEnemies(state).length > 0) {
+        const routedIds = [];
+        for (const e of getLivingEnemies(state)) {
+          e.hp = 0;
+          routedIds.push(e.id);
+        }
+        events.push({ type: 'commander_routed', routedIds, x: commander.x, y: commander.y });
+      }
+    }
+
+    // "神之一手 · 再动" Brilliant Move Extra Turn Check (2+ kills, jar/cinder chain kill, or flank/backstab kill!)
+    const phase1Kills = events.filter((ev) => ev.type === 'kill');
+    const hasChainKill = phase1Kills.some((ev) => ev.cause === 'jar_explode' || ev.cause === 'cinder_chain');
+    const hasFlankKill = phase1Kills.some((ev) => ev.cause === 'flank_strike');
+    const triggeredBrilliant =
+      state.mode !== 'puzzle' &&
+      !state.usedExtraTurnThisRound &&
+      state.player.hp > 0 &&
+      getLivingEnemies(state).length > 0 &&
+      (phase1Kills.length >= 2 || hasChainKill || hasFlankKill);
+
+    if (triggeredBrilliant) {
+      state.usedExtraTurnThisRound = true;
+      state.player.cooldowns.dash = Math.max(0, state.player.cooldowns.dash - 1);
+      state.player.cooldowns.pulse = Math.max(0, state.player.cooldowns.pulse - 1);
+      const reason =
+        phase1Kills.length >= 2
+          ? `一招 ${phase1Kills.length} 连杀`
+          : hasChainKill
+          ? '机关连爆绝杀'
+          : '破绽必杀';
+      events.push({ type: 'brilliant_extra_turn', reason, x: p.x, y: p.y });
+      refreshEnemyIntents(state);
+      return {
+        state,
+        events,
+        playerPhaseCount,
+        postPlayerEnemySnapshot,
+        valid: true,
+        summary: {
+          damageTakenByPlayer: 0,
+          killsThisTurn: state.stats.kills - playerStartKills,
+          friendlyFireKillsThisTurn: state.stats.friendlyFireKills - playerStartFriendly,
+          abyssKillsThisTurn: state.stats.abyssKills - playerStartAbyss,
+          floorCleared: false,
+          extraTurn: true,
+        },
+      };
+    }
+
+    state.usedExtraTurnThisRound = false;
+
     // --- PHASE 2: ENEMY PHASE ---
     if (getLivingEnemies(state).length > 0 && state.player.hp > 0) {
       const orderedEnemies = [...state.enemies]
@@ -1841,7 +2294,10 @@
             }
           }
         } else if (intent.type === 'move') {
-          const maxSteps = enemy.type === 'striker' && manhattan(enemy.x, enemy.y, p.x, p.y) >= 3 ? 2 : 1;
+          const aligned = enemy.x === p.x || enemy.y === p.y;
+          const distNow = manhattan(enemy.x, enemy.y, p.x, p.y);
+          const maxSteps = enemy.type === 'striker' && (distNow >= 3 || (aligned && distNow >= 2)) ? 2 : 1;
+          let stepsMoved = 0;
           for (let s = 0; s < maxSteps; s++) {
             if (enemy.hp <= 0 || state.player.hp <= 0) break;
             const curCheck = computeSingleEnemyIntent(state, enemy);
@@ -1853,6 +2309,11 @@
             const fromY = enemy.y;
             enemy.x = step.x;
             enemy.y = step.y;
+            stepsMoved++;
+            if (state.board[enemy.y][enemy.x] === TILE.STAR) {
+              state.board[enemy.y][enemy.x] = TILE.FLOOR;
+              events.push({ type: 'star_stolen', enemyId: enemy.id, x: enemy.x, y: enemy.y });
+            }
             events.push({
               type: 'enemy_move',
               enemyId: enemy.id,
@@ -1860,7 +2321,11 @@
               fromY,
               toX: step.x,
               toY: step.y,
+              retreating: Boolean(step.retreating),
             });
+          }
+          if (enemy.type === 'striker') {
+            enemy.exposed = stepsMoved >= 2;
           }
         }
       }
@@ -1963,6 +2428,36 @@
     const slams = res.events.filter((ev) => ev.type === 'slam' || ev.type === 'abyss_resist');
     const collisions = res.events.filter((ev) => ev.type === 'collision');
     const blocks = res.events.filter((ev) => ev.type === 'block');
+    const jarExplosions = res.events.filter((ev) => ev.type === 'jar_explode');
+    const cinderChainBooms = res.events.filter((ev) => ev.type === 'cinder_chain_boom');
+    const flankBreaks = res.events.filter((ev) => ev.type === 'flank_break');
+    const shieldBlocked = res.events.filter((ev) => ev.type === 'enemy_shield_block');
+    const starClaimed = res.events.some((ev) => ev.type === 'star_claim');
+    const extraTurn = Boolean(res.summary && res.summary.extraTurn);
+
+    // Aggregate dynamic enemy responses (final tile each enemy moves to if player plays this move!)
+    const enemyMoveMap = new Map();
+    for (const ev of res.events) {
+      if (ev.type === 'enemy_move') {
+        const cur = enemyMoveMap.get(ev.enemyId);
+        if (!cur) {
+          enemyMoveMap.set(ev.enemyId, {
+            enemyId: ev.enemyId,
+            fromX: ev.fromX,
+            fromY: ev.fromY,
+            toX: ev.toX,
+            toY: ev.toY,
+            steps: 1,
+            retreating: Boolean(ev.retreating),
+          });
+        } else {
+          cur.toX = ev.toX;
+          cur.toY = ev.toY;
+          cur.steps += 1;
+          cur.retreating = cur.retreating || Boolean(ev.retreating);
+        }
+      }
+    }
 
     return {
       action,
@@ -1977,8 +2472,30 @@
       slams,
       collisions,
       blocks,
+      jarExplosions,
+      cinderChainBooms,
+      flankBreaks,
+      shieldBlocked,
+      starClaimed,
+      extraTurn,
+      predictedEnemyMoves: [...enemyMoveMap.values()],
       floorCleared: res.summary.floorCleared,
     };
+  }
+
+  // Free Turn-1 Opening Reposition ("定子开局")
+  function shiftOpeningPosition(state, x, y) {
+    if (!state || state.phase !== 'player' || state.turn !== 1 || state.usedOpeningShift) return null;
+    const spots = state.openingSpots || [];
+    if (!spots.some((s) => s.x === x && s.y === y)) return null;
+    if (state.player.x === x && state.player.y === y) return null;
+    const next = cloneState(state);
+    next.player.x = x;
+    next.player.y = y;
+    next.usedOpeningShift = true;
+    repositionAlliesNearPlayer(next);
+    refreshEnemyIntents(next);
+    return next;
   }
 
   function buildBranchingChoices(state) {
@@ -2353,6 +2870,7 @@
     buyAlly,
     continueEndless,
     undoTurn,
+    shiftOpeningPosition,
     recommendBestAction,
   };
 });

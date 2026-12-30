@@ -217,6 +217,7 @@
     clearAdvisor();
     dom.codexDrawer.classList.add('hidden');
     dom.hudLayer.classList.add('hidden');
+    if (typeof audio.stopAllVoices === 'function') audio.stopAllVoices();
     dom.lobbyOverlay.classList.remove('hidden');
     dom.lobbyBestScore.textContent = String(bestRecord.score);
     dom.lobbyBestFloor.textContent = bestRecord.floor > 0 ? `第 ${bestRecord.floor} 阵` : '—';
@@ -298,6 +299,7 @@
   }
 
   function mountNewState(nextState, introBanner = null) {
+    if (typeof audio.stopAllVoices === 'function') audio.stopAllVoices();
     activeMode = 'default';
     hoverTile = null;
     currentPreview = null;
@@ -379,7 +381,7 @@
       return validActions.find((a) => a.type === 'guard') || null;
     }
     const direct = validActions.find(
-      (a) => (a.type === 'move' || a.type === 'strike') && a.x === gx && a.y === gy
+      (a) => (a.type === 'move' || a.type === 'strike' || a.type === 'strike_jar') && a.x === gx && a.y === gy
     );
     if (direct) return direct;
     if (allowAutoDash) {
@@ -457,6 +459,7 @@
   }
 
   function handleUndo() {
+    if (typeof audio.stopAllVoices === 'function') audio.stopAllVoices();
     if (!inMatch || renderer.isAnimating || state.phase !== 'player') return;
     const restored = E.undoTurn(state);
     if (!restored) return;
@@ -533,6 +536,9 @@
 
     if (act.type === 'move') {
       headline = `步移（${['一', '二', '三', '四', '五', '六'][act.x]}·${['甲', '乙', '丙', '丁', '戊', '己'][act.y]}）`;
+    } else if (act.type === 'strike_jar') {
+      headline = '劈碎「爆墨坛」· 引爆十字阵！';
+      tags.push({ text: '十字2伤+击退', tone: 'gold' });
     } else if (act.type === 'strike') {
       const target = state.enemies.find((e) => e.id === act.targetId);
       const empowered = (state.player.momentum || 0) >= 3;
@@ -555,12 +561,21 @@
       headline = `静守 +${shield} 盾`;
     }
 
+    if (pv.extraTurn) tags.push({ text: '⚡神之一手·再动!', tone: 'gold' });
+    if (pv.starClaimed) tags.push({ text: '夺天元+2气+1盾', tone: 'gold' });
+    if (pv.jarExplosions && pv.jarExplosions.length > 0) tags.push({ text: `爆墨连爆×${pv.jarExplosions.length}`, tone: 'gold' });
+    if (pv.cinderChainBooms && pv.cinderChainBooms.length > 0) tags.push({ text: `火傀连爆×${pv.cinderChainBooms.length}`, tone: 'gold' });
+    if (pv.flankBreaks && pv.flankBreaks.length > 0) tags.push({ text: '绕背破甲+1', tone: 'gold' });
+    if (pv.shieldBlocked && pv.shieldBlocked.length > 0) tags.push({ text: '正面被盾挡', tone: 'red' });
     if (pv.abyssDrops.some((e) => e.targetId !== 'player')) tags.push({ text: '坠渊必杀', tone: 'gold' });
     if (pv.slams.length > 0) tags.push({ text: `撞击×${pv.slams.length}`, tone: 'gold' });
     if (pv.collisions.length > 0) tags.push({ text: `相撞×${pv.collisions.length}`, tone: 'gold' });
     if (pv.friendlyFireHits.length > 0) tags.push({ text: `诱敌误伤×${pv.friendlyFireHits.length}`, tone: 'gold' });
     if (pv.killsThisTurn > 0) tags.push({ text: `斩杀 ${pv.killsThisTurn}`, tone: 'jade' });
     if (pv.floorCleared) tags.push({ text: '清阵', tone: 'jade' });
+    if (!pv.extraTurn && pv.predictedEnemyMoves && pv.predictedEnemyMoves.length > 0) {
+      tags.push({ text: `${pv.predictedEnemyMoves.length}敌将应对移位`, tone: 'gold' });
+    }
 
     if (pv.damageTakenByPlayer > 0) tags.push({ text: `受击-${pv.damageTakenByPlayer}`, tone: 'red' });
     else if (pv.blocks.length > 0) tags.push({ text: '格挡无伤', tone: 'jade' });
@@ -571,7 +586,7 @@
     const tone =
       pv.damageTakenByPlayer > 0
         ? 'danger'
-        : pv.friendlyFireHits.length > 0 || pv.abyssDrops.length > 0 || pv.killsThisTurn > 0
+        : pv.extraTurn || pv.starClaimed || pv.friendlyFireHits.length > 0 || pv.abyssDrops.length > 0 || pv.killsThisTurn > 0
         ? 'gold'
         : 'safe';
 
@@ -609,22 +624,45 @@
     if (unit && unit.id !== 'player') {
       inspectedEnemyId = unit.id;
       const spec = C.ENEMY_TYPES[unit.type];
-      const tag =
-        unit.intent && unit.intent.type === 'attack'
-          ? { text: '已锁攻·可击退移位', tone: 'red' }
-          : { text: unit.intent && unit.intent.steps === 2 ? '将疾步2格' : '将逼近1格', tone: 'gold' };
+      const reason = (unit.intent && unit.intent.reason) || spec.ruleShort || '';
+      const tags = [
+        {
+          text: reason,
+          tone: unit.intent && unit.intent.type === 'attack' ? 'red' : 'gold',
+        },
+      ];
+      if (unit.isCommander) tags.unshift({ text: '斩首主将', tone: 'red' });
+      if (unit.exposed) tags.push({ text: '已露背·砍+1伤', tone: 'jade' });
+      else if (spec.weakness) tags.push({ text: spec.weakness.slice(0, 18), tone: 'jade' });
       renderer.setInteraction({ hoverTile: tile, preview: null, inspectedEnemyId });
-      showToast(`${spec.name} ${unit.hp}/${unit.maxHp}血`, [tag], unit.intent && unit.intent.type === 'attack' ? 'danger' : 'gold');
+      showToast(
+        `${spec.chessTag ? `【${spec.chessTag}】` : ''}${spec.name} ${unit.hp}/${unit.maxHp}血`,
+        tags,
+        unit.intent && unit.intent.type === 'attack' ? 'danger' : 'gold'
+      );
       return;
     }
 
     inspectedEnemyId = null;
     renderer.setInteraction({ hoverTile: tile, preview: null, inspectedEnemyId: null });
     const t = state.board[tile.y][tile.x];
-    if (t === C.TILE.ABYSS) {
+    if (
+      state.turn === 1 &&
+      !state.usedOpeningShift &&
+      (state.openingSpots || []).some((s) => s.x === tile.x && s.y === tile.y) &&
+      !(tile.x === state.player.x && tile.y === state.player.y)
+    ) {
+      showToast('定子开局 · 免费换位', [{ text: '点选不耗回合重算敌意', tone: 'jade' }], 'safe');
+    } else if (t === C.TILE.STAR) {
+      showToast('天元星位', [{ text: '踩入即得 战意+2 & 护盾+1', tone: 'gold' }], 'gold');
+    } else if (t === C.TILE.JAR) {
+      showToast('爆墨坛（机关）', [{ text: '劈碎或撞入引发十字2伤连爆', tone: 'gold' }], 'gold');
+    } else if (t === C.TILE.ABYSS) {
       showToast('墨渊深潭', [{ text: '推入必杀', tone: 'gold' }], 'gold');
     } else if (t === C.TILE.PILLAR) {
       showToast('古刹石灯柱', [{ text: `撞击 +${E.getSlamDamage(state)}伤`, tone: 'gold' }], 'gold');
+    } else if (t === C.TILE.THUNDER) {
+      showToast('雷鼓阵眼', [{ text: '推敌入眼降天雷 2 伤', tone: 'gold' }], 'gold');
     } else if (activeMode !== 'dash') {
       hideToast();
     }
@@ -659,6 +697,28 @@
         hideToast();
       }
       return;
+    }
+
+    // Free Turn-1 Opening Shift ("定子开局"): click alternate glowing opening spot!
+    if (
+      activeMode === 'default' &&
+      state.turn === 1 &&
+      !state.usedOpeningShift &&
+      !(tile.x === state.player.x && tile.y === state.player.y) &&
+      (state.openingSpots || []).some((s) => s.x === tile.x && s.y === tile.y)
+    ) {
+      const shifted = E.shiftOpeningPosition(state, tile.x, tile.y);
+      if (shifted) {
+        state = shifted;
+        validActions = E.getValidPlayerActions(state);
+        clearArmed();
+        renderer.syncState(state, validActions);
+        renderer.setInteraction({ hoverTile: tile, preview: null, validActions });
+        audio.playMove(0);
+        renderAllUi();
+        showToast('定子换位开局', [{ text: '不耗回合 · 敌阵意图已重算', tone: 'jade' }], 'safe');
+        return;
+      }
     }
 
     if (tile.x === state.player.x && tile.y === state.player.y && activeMode === 'default') {

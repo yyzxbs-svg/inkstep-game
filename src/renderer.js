@@ -892,15 +892,20 @@
         maxLife: duration,
       };
 
+      let voiceDur = 0;
       if (isBoss) {
         this.audio.playPulse(0);
         if (typeof this.audio.playEnemyVoice === 'function') {
-          this.audio.playEnemyVoice('boss', 'intro', { force: true });
+          const vo = this.audio.playEnemyVoice('boss', 'intro', { force: true });
+          if (vo && vo.duration) voiceDur = vo.duration;
         }
         this.triggerShake(7, 0.22);
       } else if (st.floor === 1 && typeof this.audio.playHeroVoice === 'function') {
         const hero = E.getHeroSpec(st);
         this.audio.playHeroVoice(hero.id, 'select', { chance: 0.95 });
+      }
+      if (isBoss && voiceDur > 0) {
+        this.stageIntro.maxLife = Math.max(this.stageIntro.maxLife, voiceDur + 0.18);
       }
 
       // Drop pieces onto the board one by one with crisp Yunzi Go-stone placement clacks!
@@ -922,7 +927,11 @@
         await this._delay(62);
       }
 
-      await this._delay(Math.round(duration * 1000 - dropUnits.length * 62));
+      const finalDur = this.stageIntro ? this.stageIntro.maxLife : duration;
+      await this._delay(Math.max(120, Math.round(finalDur * 1000 - dropUnits.length * 62)));
+      if (isBoss && typeof this.audio.waitForVoice === 'function') {
+        await this.audio.waitForVoice('mob', 800);
+      }
       for (const { vis } of dropUnits) {
         vis.z = 0;
         vis.alpha = 1;
@@ -933,15 +942,32 @@
       this.isAnimating = false;
     }
 
-    // Full-width illustration with the impact at 48% of the cut-in.
+    // Full-width illustration with voice-synced climax impact!
     async playStarRailCutIn({ title, subtitle, gx, gy, accent = '#F8DC88', secondary = '#E64E3D', pan = 0, heroId = null, isUltimate = false }) {
       const pt = this.tileCenter(gx, gy, 36);
       const st = this.displayState || this.state;
       const hero = (heroId && C.HEROES && C.HEROES[heroId]) || E.getHeroSpec(st);
       const ultKey = hero.id === 'frost_guqin' ? 'ult_frost' : hero.id === 'ember_artificer' ? 'ult_ember' : 'ult_ink';
-      const totalDur = Math.max(0.68, (isUltimate ? 1.15 : 0.82) * this.paceScale);
       this.camFocusX = pt.x;
       this.camFocusY = pt.y;
+
+      let vo = null;
+      if (typeof this.audio.playUltimate === 'function') {
+        this.audio.playUltimate(hero.id, pan);
+      } else if (typeof this.audio.playEmpoweredStrike === 'function') {
+        this.audio.playEmpoweredStrike(pan);
+      }
+      if (typeof this.audio.playHeroVoice === 'function') {
+        vo = this.audio.playHeroVoice(hero.id, isUltimate ? 'ult' : 'skill', { pan, force: true });
+      }
+
+      // Sync cut-in total duration & climax slash beat directly to the spoken line!
+      const baseDur = Math.max(0.76, (isUltimate ? 1.35 : 0.88) * this.paceScale);
+      const totalDur = vo && vo.duration ? Math.max(baseDur, Math.min(2.65, vo.duration + 0.14)) : baseDur;
+      const impactSec =
+        isUltimate && vo && vo.impactAt > 0.25
+          ? Math.min(totalDur * 0.72, vo.impactAt)
+          : totalDur * 0.48;
 
       this.cutIn = {
         startedAt: performance.now(),
@@ -959,17 +985,8 @@
         slashFired: false,
       };
 
-      if (typeof this.audio.playUltimate === 'function') {
-        this.audio.playUltimate(hero.id, pan);
-      } else if (typeof this.audio.playEmpoweredStrike === 'function') {
-        this.audio.playEmpoweredStrike(pan);
-      }
-      if (typeof this.audio.playHeroVoice === 'function') {
-        this.audio.playHeroVoice(hero.id, isUltimate ? 'ult' : 'skill', { pan, force: true });
-      }
-
-      // Wait until the full-screen mega-slash impact beat (~48% of cut-in)
-      await this._delay(Math.round(totalDur * 480));
+      // Wait until the exact climax syllable of the voice line!
+      await this._delay(Math.round(impactSec * 1000));
 
       this.triggerScreenFlash('#FFF6D6', isUltimate ? 0.5 : 0.38, 0.18, 'full');
       this.triggerShake(isUltimate ? 13 : 10, 0.26);
@@ -980,7 +997,8 @@
       this.spawnParticles(gx, gy, isUltimate ? 36 : 26, accent, 260, [2.6, 5.8], 40, 'spark');
       this.spawnParticles(gx, gy, 14, '#1B1614', 165, [2.8, 6.2], 32, 'ink');
 
-      await this._delay(Math.round(totalDur * 480));
+      const remainMs = Math.max(240, Math.round((totalDur - impactSec) * 1000));
+      await this._delay(remainMs);
     }
 
     _delay(ms) {
@@ -1032,9 +1050,12 @@
         } else if ((ev.type === 'enemy_attack' || ev.type === 'enemy_move') && !enemyPhaseShown) {
           enemyPhaseShown = true;
           this._setActingUnit(null);
-          await this._wait(340);
-          this.showPhaseBanner('敌阵行动', 'ENEMY PHASE', '#F07360', 0.6);
+          if (typeof this.audio.waitForVoice === 'function') {
+            await this.audio.waitForVoice('hero', 380);
+          }
           await this._wait(260);
+          this.showPhaseBanner('敌阵应对', 'ENEMY COUNTER', '#F07360', 0.6);
+          await this._wait(240);
         }
 
         if (ev.type === 'player_move') {
@@ -1551,21 +1572,103 @@
           this.spawnParticles(ev.x, ev.y, 10, '#7AF0CE', 80, [2.0, 4.2], 26, 'soul');
           this.spawnPopup(ev.x, ev.y, `回春 +${ev.amount}`, PALETTE.jade, 1.15, 90);
           await this._wait(180);
+        } else if (ev.type === 'star_claim') {
+          const pan = this._tilePan(ev.x, ev.y);
+          this.displayState.board[ev.y][ev.x] = TILE.FLOOR;
+          this.displayState.player.momentum = ev.momentum;
+          this.displayState.player.shield = ev.shield;
+          this.audio.playSynergy(pan);
+          this.spawnDecal(ev.x, ev.y, 'rune', '#FFE58A', 0.95, 2.2);
+          this.spawnRipple(ev.x, ev.y, this.tw * 1.9, '#FFE58A', 10, 4.8);
+          this.spawnStarburst(ev.x, ev.y, '#FFF6C4', 52, 8, 34);
+          this.spawnParticles(ev.x, ev.y, 18, '#FFE58A', 180, [2.2, 4.8], 30, 'soul');
+          this.spawnPopup(ev.x, ev.y, '夺得天元! 战意+2 盾+1', '#FFE58A', 1.24, 102);
+          await this._wait(250);
+        } else if (ev.type === 'star_stolen') {
+          this.displayState.board[ev.y][ev.x] = TILE.FLOOR;
+          this.spawnParticles(ev.x, ev.y, 10, '#3C3530', 110, [2.2, 4.4], 16, 'ink');
+          this.spawnPopup(ev.x, ev.y, '天元被封', '#D0B496', 1.05, 86);
+          await this._wait(120);
+        } else if (ev.type === 'jar_explode' || ev.type === 'cinder_chain_boom') {
+          const pan = this._tilePan(ev.x, ev.y);
+          if (ev.type === 'jar_explode') {
+            this.displayState.board[ev.y][ev.x] = TILE.FLOOR;
+          }
+          this.audio.playExplosion(pan);
+          this.triggerShake(11, 0.28);
+          this.triggerHitstop(0.064);
+          this.triggerScreenFlash('#FF833D', 0.34, 0.22, 'vignette');
+          this.spawnDecal(ev.x, ev.y, 'scorch', 'rgba(32, 18, 12, 0.64)', 1.2, 3.6);
+          this.spawnStarburst(ev.x, ev.y, '#FFE59E', 68, 8, 36);
+          this.spawnRipple(ev.x, ev.y, this.tw * 2.55, '#FF6D38', 10, 6);
+          this.spawnRipple(ev.x, ev.y, this.tw * 1.75, '#FFE08A', 16, 4);
+          this.spawnParticles(ev.x, ev.y, 28, '#FF8438', 250, [2.6, 5.8], 32, 'spark');
+          this.spawnParticles(ev.x, ev.y, 16, '#261E1B', 190, [3.0, 6.4], 26, 'ink');
+          this.spawnPopup(ev.x, ev.y, ev.type === 'jar_explode' ? '爆墨连爆!' : '火傀连爆!', '#FFD575', 1.32, 104);
+          await this._wait(280);
+        } else if (ev.type === 'enemy_shield_block') {
+          const pan = this._tilePan(ev.x, ev.y);
+          this.audio.playBlock(pan);
+          this.triggerHitstop(0.04);
+          this.spawnStarburst(ev.x, ev.y, '#FFE699', 36, 4, 40);
+          this.spawnParticles(ev.x, ev.y, 10, '#FFD470', 150, [2.2, 4.6], 36, 'spark');
+          this.spawnPopup(ev.x, ev.y, '正面金盾格挡!', '#FFD470', 1.14, 96);
+          await this._wait(200);
+        } else if (ev.type === 'flank_break') {
+          const pan = this._tilePan(ev.x, ev.y);
+          this.audio.playFriendlyFire(pan);
+          this.triggerHitstop(0.048);
+          this.spawnStarburst(ev.x, ev.y, '#FFF2A8', 48, 8, 42);
+          this.spawnParticles(ev.x, ev.y, 16, '#FFE07A', 195, [2.4, 5.0], 36, 'spark');
+          this.spawnPopup(ev.x, ev.y, '绕背破甲 +1!', '#FFE07A', 1.26, 104);
+          await this._wait(180);
+        } else if (ev.type === 'commander_routed') {
+          this.audio.playSynergy(0);
+          for (const rid of ev.routedIds || []) {
+            const ru = this._findDisplayUnit(rid);
+            if (ru) {
+              this.spawnParticles(ru.x, ru.y, 14, '#FFE599', 150, [2.4, 4.8], 32, 'soul');
+              ru.hp = 0;
+            }
+          }
+          this.showPhaseBanner('斩将破阵 · 敌军溃散！', 'COMMANDER SLAIN', '#FFE58A', 0.9);
+          await this._wait(420);
+        } else if (ev.type === 'brilliant_extra_turn') {
+          const pan = this._tilePan(ev.x, ev.y);
+          this.audio.playSynergy(pan);
+          this.triggerScreenFlash('#FFF2B8', 0.28, 0.2, 'full');
+          this.spawnRipple(ev.x, ev.y, this.tw * 2.4, '#FFE58A', 10, 5.5);
+          this.spawnParticles(ev.x, ev.y, 24, '#FFE58A', 210, [2.4, 5.2], 32, 'soul');
+          this.showPhaseBanner(`神之一手 · 再动！`, ev.reason || 'EXTRA TURN', '#FFE58A', 1.05);
+          if (typeof this.audio.playHeroVoice === 'function') {
+            this.audio.playHeroVoice(heroId, 'brilliant', { pan, force: true });
+          }
+          await this._wait(680);
+          if (typeof this.audio.waitForVoice === 'function') {
+            await this.audio.waitForVoice('hero', 1100);
+          }
         } else if (ev.type === 'floor_clear') {
           this.audio.playFloorClear();
           if (typeof this.audio.playHeroVoice === 'function') {
-            this.audio.playHeroVoice(heroId, 'win', { chance: 0.85 });
+            this.audio.playHeroVoice(heroId, 'win', { force: true });
           }
-          await this._wait(360);
+          await this._wait(420);
+          if (typeof this.audio.waitForVoice === 'function') {
+            await this.audio.waitForVoice('hero', 1400);
+          }
         } else if (ev.type === 'victory') {
           this.audio.playVictory();
           if (typeof this.audio.playHeroVoice === 'function') {
             this.audio.playHeroVoice(heroId, 'win', { force: true });
           }
-          await this._wait(400);
+          await this._wait(480);
+          if (typeof this.audio.waitForVoice === 'function') {
+            await this.audio.waitForVoice('hero', 1500);
+          }
         } else if (ev.type === 'defeat') {
+          if (typeof this.audio.stopAllVoices === 'function') this.audio.stopAllVoices();
           this.audio.playDefeat();
-          await this._wait(380);
+          await this._wait(420);
         }
       }
 
@@ -1928,6 +2031,7 @@
           const tile = st.board[y][x];
           if (tile === TILE.ABYSS) this._drawPerspectiveAbyssTile(ctx, st, x, y, skin);
           if (tile === TILE.THUNDER) this._drawThunderInlay(ctx, x, y);
+          if (tile === TILE.STAR) this._drawStarEyeInlay(ctx, x, y);
         }
       }
       ctx.save();
@@ -2147,6 +2251,98 @@
       ctx.fillStyle = '#fff6bc';
       ctx.shadowColor = '#ffbc39';ctx.shadowBlur = 9 + 6*Math.sin(this.time*5);
       ctx.fill();ctx.stroke();
+      ctx.restore();
+    }
+
+    _drawStarEyeInlay(ctx, x, y) {
+      const c = this.tileCenter(x, y);
+      const pulse = 0.5 + 0.5 * Math.sin(this.time * 4.2 + x + y);
+      ctx.save();
+      this._traceDiamond(ctx, x, y, 1, 0.4, 0.08);
+      ctx.fillStyle = `rgba(246, 214, 126, ${0.22 + pulse * 0.14})`;
+      ctx.fill();
+      ctx.strokeStyle = `rgba(255, 224, 134, ${0.68 + pulse * 0.28})`;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      ctx.translate(c.x, c.y);
+      ctx.strokeStyle = `rgba(110, 240, 206, ${0.65 + pulse * 0.3})`;
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([4, 3]);
+      ctx.lineDashOffset = -this.time * 14;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, this.tw * 0.54, this.th * 0.54, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.fillStyle = '#FFF5C4';
+      ctx.shadowColor = '#FFCE5C';
+      ctx.shadowBlur = 10 + pulse * 6;
+      ctx.beginPath();
+      ctx.arc(0, 0, Math.max(4.5, this.tw * 0.16), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#38240E';
+      ctx.shadowBlur = 0;
+      ctx.font = `700 ${Math.max(9, Math.round(this.tw * 0.27))}px "Noto Serif SC", "Microsoft YaHei", serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('星', 0, 0.5);
+      ctx.restore();
+    }
+
+    _drawInkJarProp(ctx, x, y) {
+      const foot = this.tileCenter(x, y, 0.5);
+      const scale = this._depthScale(y + 0.5);
+      const r = this.tw * 0.44 * scale;
+      const h = this.tw * 0.72 * scale;
+      const glow = 0.5 + 0.5 * Math.sin(this.time * 5.2 + x * 2 + y);
+
+      ctx.save();
+      ctx.fillStyle = 'rgba(14, 18, 20, 0.52)';
+      ctx.beginPath();
+      ctx.ellipse(foot.x + 2, foot.y + 3, r * 1.15, r * 0.54, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.translate(foot.x, foot.y);
+
+      const bodyGrad = ctx.createLinearGradient(-r, -h, r, 0);
+      bodyGrad.addColorStop(0, '#5A3A34');
+      bodyGrad.addColorStop(0.35, '#2E2326');
+      bodyGrad.addColorStop(0.75, '#191418');
+      bodyGrad.addColorStop(1, '#3B2524');
+      ctx.fillStyle = bodyGrad;
+      ctx.beginPath();
+      ctx.ellipse(0, -h * 0.44, r * 0.92, h * 0.52, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#E8B86A';
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+
+      ctx.fillStyle = '#B83424';
+      ctx.beginPath();
+      ctx.ellipse(0, -h * 0.9, r * 0.56, r * 0.28, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#FFE099';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+
+      const sealW = r * 0.85;
+      const sealH = h * 0.46;
+      ctx.fillStyle = '#D93B28';
+      ctx.shadowColor = `rgba(255, 118, 56, ${0.45 + glow * 0.45})`;
+      ctx.shadowBlur = 8 + glow * 6;
+      this._roundRect(ctx, -sealW * 0.5, -h * 0.66, sealW, sealH, 3);
+      ctx.fill();
+      ctx.strokeStyle = '#FFE7A8';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = '#FFF7DF';
+      ctx.font = `700 ${Math.max(10, Math.round(r * 0.62))}px "Noto Serif SC", "Microsoft YaHei", serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('爆', 0, -h * 0.43);
       ctx.restore();
     }
 
@@ -2734,10 +2930,42 @@
             );
           }
         } else if (enemy.intent.type === 'move' && enemy.intent.toX !== undefined) {
-          const start = this.tileCenter(enemy.x, enemy.y, 3);
-          const end = this.tileCenter(enemy.intent.toX, enemy.intent.toY, 3);
-          const alpha = isInspected ? 0.7 : 0.34 * dimFactor;
-          this._drawIsoArrow(ctx, start.x, start.y, end.x, end.y, `rgba(52, 48, 44, ${alpha})`, 1.9, true);
+          const alpha = isInspected ? 0.92 : 0.68 * dimFactor;
+          const path = Array.isArray(enemy.intent.path) && enemy.intent.path.length > 0
+            ? enemy.intent.path
+            : [{ x: enemy.intent.toX, y: enemy.intent.toY }];
+          let curX = enemy.x;
+          let curY = enemy.y;
+          for (let s = 0; s < path.length; s++) {
+            const step = path[s];
+            const start = this.tileCenter(curX, curY, 3);
+            const end = this.tileCenter(step.x, step.y, 3);
+            this._drawIsoArrow(
+              ctx,
+              start.x,
+              start.y,
+              end.x,
+              end.y,
+              enemy.intent.steps >= 2
+                ? `rgba(246, 178, 86, ${alpha})`
+                : `rgba(232, 206, 146, ${alpha})`,
+              isInspected ? 2.8 : 2.1,
+              true
+            );
+            curX = step.x;
+            curY = step.y;
+          }
+          const dest = this.tileCenter(curX, curY, 2);
+          ctx.save();
+          ctx.strokeStyle = enemy.intent.steps >= 2
+            ? `rgba(246, 178, 86, ${alpha})`
+            : `rgba(232, 206, 146, ${alpha * 0.9})`;
+          ctx.lineWidth = isInspected ? 2.2 : 1.5;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.ellipse(dest.x, dest.y, this.tw * 0.34, this.th * 0.34, 0, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
         }
       }
     }
@@ -2779,8 +3007,28 @@
     _drawValidActionHighlights(ctx, st) {
       if (st.phase !== 'player') return;
       const pulse = .5 + .5 * Math.sin(this.time * 4);
+      if (st.turn === 1 && !st.usedOpeningShift && Array.isArray(st.openingSpots) && st.openingSpots.length > 1) {
+        for (const spot of st.openingSpots) {
+          if (spot.x === st.player.x && spot.y === st.player.y) continue;
+          const sc = this.tileCenter(spot.x, spot.y, 2);
+          ctx.save();
+          ctx.strokeStyle = `rgba(118, 240, 208, ${0.55 + pulse * 0.35})`;
+          ctx.lineWidth = 2;
+          ctx.setLineDash([5, 4]);
+          ctx.beginPath();
+          ctx.ellipse(sc.x, sc.y, this.tw * 0.44, this.th * 0.44, 0, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = '#E8FFF7';
+          ctx.font = '700 10px "Microsoft YaHei", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('开局换', sc.x, sc.y);
+          ctx.restore();
+        }
+      }
       for (const act of this.validActions) {
-        const dash = act.type === 'dash', strike = act.type === 'strike';
+        const dash = act.type === 'dash', strike = act.type === 'strike' || act.type === 'strike_jar';
         if (this.activeMode === 'dash' ? !dash : !strike && act.type !== 'move' && !(this.dragVisual && dash)) continue;
         const hover = this.hoverTile?.x === act.x && this.hoverTile.y === act.y;
         const c = this.tileCenter(act.x, act.y);
@@ -2842,6 +3090,48 @@
         }
       }
 
+      // Highlight Ink Jar / Cinder chain explosion cross zones on hover
+      for (const ev of [...(pv.jarExplosions || []), ...(pv.cinderChainBooms || [])]) {
+        for (const d of [{ dx: 0, dy: 0 }, ...C.DIRS]) {
+          const tx = ev.x + d.dx;
+          const ty = ev.y + d.dy;
+          if (tx < 0 || tx >= BOARD_SIZE || ty < 0 || ty >= BOARD_SIZE) continue;
+          this._traceDiamond(ctx, tx, ty, 1, 1, 0.05);
+          ctx.fillStyle = 'rgba(255, 146, 56, 0.34)';
+          ctx.fill();
+          ctx.strokeStyle = '#FFD166';
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        }
+      }
+
+      // Draw dynamic enemy counter-movement responses predicted for this move!
+      if (!pv.extraTurn && Array.isArray(pv.predictedEnemyMoves)) {
+        for (const mv of pv.predictedEnemyMoves) {
+          const a = this.tileCenter(mv.fromX, mv.fromY, 4);
+          const b = this.tileCenter(mv.toX, mv.toY, 4);
+          this._drawIsoArrow(
+            ctx,
+            a.x,
+            a.y,
+            b.x,
+            b.y,
+            mv.retreating ? 'rgba(130, 232, 255, 0.85)' : 'rgba(255, 206, 118, 0.88)',
+            2.4,
+            true
+          );
+          ctx.save();
+          ctx.strokeStyle = mv.retreating ? '#82E8FF' : '#FFCE76';
+          ctx.fillStyle = mv.retreating ? 'rgba(130, 232, 255, 0.18)' : 'rgba(255, 206, 118, 0.2)';
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          ctx.ellipse(b.x, b.y, this.tw * 0.38, this.th * 0.38, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
       if (pv.action.type === 'guard') {
         const pc = this.tileCenter(st.player.x, st.player.y, 2);
         ctx.save();
@@ -2882,13 +3172,18 @@
         }
       }
 
-      // 2. Ecological stone lantern pillars ("石柱") — row-sorted back-to-front (y) for Auto-Chess perspective!
+      // 2. Ecological stone lantern pillars ("石柱") & Explosive Ink Jars ("爆墨坛") — row-sorted back-to-front (y)
       for (let y = 0; y < BOARD_SIZE; y++) {
         for (let x = 0; x < BOARD_SIZE; x++) {
           if (st.board[y][x] === TILE.PILLAR) {
             queue.push({
               depth: y + 0.02,
               draw: () => this._drawStoneLanternPillar(ctx, x, y),
+            });
+          } else if (st.board[y][x] === TILE.JAR) {
+            queue.push({
+              depth: y + 0.025,
+              draw: () => this._drawInkJarProp(ctx, x, y),
             });
           }
         }
@@ -3232,6 +3527,19 @@
           ctx.stroke();
         }
       }
+      if (!ghost && unit.type === 'brute' && unit.shieldDir) {
+        const ang = Math.atan2(unit.shieldDir.dy * 0.55, unit.shieldDir.dx);
+        ctx.save();
+        ctx.strokeStyle = '#FFE07A';
+        ctx.shadowColor = '#FFBF3F';
+        ctx.shadowBlur = 7;
+        ctx.lineWidth = 3.8;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.ellipse(0, 1, 22.5, 11.2, 0, ang - 0.85, ang + 0.85);
+        ctx.stroke();
+        ctx.restore();
+      }
       ctx.restore();
     }
 
@@ -3267,8 +3575,26 @@
         ctx.restore();
         return;
       }
-      const label = ally ? unit.glyph || '侍' : String(unit.order || '');
-      const fill = ally ? '#14695e' : primed ? '#ac3224' : '#40352d';
+      const label = ally
+        ? unit.glyph || '侍'
+        : unit.isCommander
+        ? '将'
+        : unit.exposed
+        ? '破'
+        : boss && unit.stance
+        ? unit.stance === 'rook'
+          ? '车'
+          : '象'
+        : String(unit.order || '');
+      const fill = ally
+        ? '#14695e'
+        : unit.isCommander
+        ? '#B82B1E'
+        : unit.exposed
+        ? '#C27E1A'
+        : primed
+        ? '#ac3224'
+        : '#40352d';
       if (close) {
         ctx.translate(-w*.34,-4);
         badge(label,0,-6,fill);
@@ -3487,6 +3813,16 @@
       for (const ev of pv.events) {
         if (ev.type === 'abyss_drop' && ev.targetId !== 'player') {
           addBadge(ev.x, ev.y, '坠渊必杀', PALETTE.vermilion, 34);
+        } else if (ev.type === 'jar_explode') {
+          addBadge(ev.x, ev.y, '爆墨连爆!', '#D95324', 96);
+        } else if (ev.type === 'cinder_chain_boom') {
+          addBadge(ev.x, ev.y, '火傀连爆!', '#D95324', 96);
+        } else if (ev.type === 'flank_break') {
+          addBadge(ev.x, ev.y, '绕背破甲+1', '#C8851A', 108);
+        } else if (ev.type === 'enemy_shield_block') {
+          addBadge(ev.x, ev.y, '金盾格挡', '#8A6B2F', 108);
+        } else if (ev.type === 'star_claim') {
+          addBadge(ev.x, ev.y, '夺天元 +2气', '#1E7A68', 108);
         } else if (ev.type === 'abyss_resist') {
           addBadge(ev.x, ev.y, '抗渊 -2', PALETTE.gold, 112);
         } else if (ev.type === 'damage' && ev.friendlyFire) {
@@ -3501,7 +3837,9 @@
       }
 
       const fp = pv.nextState.player;
-      if (pv.damageTakenByPlayer > 0) {
+      if (pv.extraTurn) {
+        addBadge(fp.x, fp.y, '⚡ 神之一手·再动!', '#C98A1A', 112);
+      } else if (pv.damageTakenByPlayer > 0) {
         addBadge(fp.x, fp.y, `受击 -${pv.damageTakenByPlayer}`, PALETTE.vermilion, 100);
       } else if (pv.blocks.length > 0) {
         addBadge(fp.x, fp.y, '格挡安全', PALETTE.jade, 100);
