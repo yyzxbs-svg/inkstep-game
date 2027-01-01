@@ -19,6 +19,7 @@
     THUNDER: 3, // Special board affix tile: triggers lightning strike (+2 DMG) when any enemy lands/is pushed onto it
     STAR: 4, // 天元星位: player steps on it for +2 momentum & +1 shield; enemies can snuff it out
     JAR: 5, // 爆墨坛: destructible tactical jar — strike or slam enemy into it for 2 DMG cross blast + knockback
+    INKWELL: 6,
   });
 
   const DIRS = Object.freeze([
@@ -437,6 +438,12 @@
     },
   });
 
+  const STANCES = Object.freeze({
+    stance_pull: { path: 'hunt', kind: 'pull', name: '牵袖', desc: '耗一势，牵侧敌入原格，锁攻不转向' },
+    stance_shove: { path: 'destruction', kind: 'shove', name: '拨山', desc: '耗一势，将侧敌向外推一格' },
+    stance_poise: { path: 'preservation', kind: 'poise', name: '回身', desc: '移步不耗战意，额外得一盾' },
+  });
+
   const ENEMY_TYPES = Object.freeze({
     striker: {
       id: 'striker',
@@ -815,6 +822,7 @@
     ROGUELIKE_EVENTS,
     MODES,
     PATHS,
+    STANCES,
     ENEMY_TYPES,
     ALLY_TYPES,
     RELICS,

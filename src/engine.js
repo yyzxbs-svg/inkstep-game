@@ -23,6 +23,7 @@
     BOARD_AFFIXES,
     ROGUELIKE_EVENTS,
     PATHS,
+    STANCES,
     ENEMY_TYPES,
     ALLY_TYPES,
     RELICS,
@@ -160,7 +161,7 @@
   function isWalkableFloor(board, x, y) {
     if (!inBounds(x, y)) return false;
     const t = board[y][x];
-    return t === TILE.FLOOR || t === TILE.THUNDER || t === TILE.STAR;
+    return t === TILE.FLOOR || t === TILE.THUNDER || t === TILE.STAR || t === TILE.INKWELL;
   }
 
   function getCardinalDir(ax, ay, bx, by) {
@@ -647,6 +648,17 @@
       if (areAllFloorsConnected(board)) jars--;
       else board[y][x] = TILE.FLOOR;
     }
+    // Keep an alternate route around the well, even on a narrow board.
+    if (stars && state.journeyStep >= 4 && !state.isBossFloor && !state.isEliteFloor &&
+        state.mode !== 'puzzle' && state.mode !== 'ai_custom') {
+      for (const { x, y } of free) {
+        if (board[y][x] !== TILE.FLOOR) continue;
+        board[y][x] = TILE.PILLAR;
+        const optional = areAllFloorsConnected(board);
+        board[y][x] = optional ? TILE.INKWELL : TILE.FLOOR;
+        if (optional) { stars--; break; }
+      }
+    }
     for (const { x, y } of free) {
       if (!stars) break;
       if (board[y][x] === TILE.FLOOR) {
@@ -665,14 +677,45 @@
     return placeTacticalTiles(state, tiles, jars, stars);
   }
 
+  function prepareFloor(state, floor, isBoss, isElite, affix) {
+    state.floor = floor;
+    state.isBossFloor = isBoss;
+    state.isEliteFloor = isElite;
+    state.objective = isElite ? 'assassinate' : 'clear_all';
+    state.affix = affix;
+    state.usedExtraTurnThisRound = false;
+    state.usedOpeningShift = false;
+    state.stanceUsedThisFloor = false;
+    state.inkRifts = [];
+    state.flourish = 0;
+    state.turn = 1;
+    state.phase = 'player';
+    state.undoLeft = 1;
+    state.undoSnapshot = null;
+    state.pendingRelics = [];
+    state.pendingRoutes = [];
+    state.activeEvent = null;
+    state.tookDamageLastTurn = false;
+    state.rerollCost = 18;
+    const p = state.player;
+    const first = hasRelic(state, 'first_strike');
+    p.shield = Number(first) + (state.nextFloorBonusShield || 0);
+    if (getActiveSynergies(state).preservation) p.shield = Math.max(p.shield, 1);
+    p.momentum = state.nextFloorStartFullUlt ? 3 : Math.max(Number(first), Math.min(2, p.momentum || 0));
+    state.nextFloorStartFullUlt = false;
+    state.nextFloorBonusShield = 0;
+    for (const skill of ['dash', 'pulse']) p.cooldowns[skill] = first ? 0 : Math.min(p.cooldowns[skill], 1);
+  }
+
   // Generate a balanced, connected, guaranteed-fair floor layout (with optional Board Affix & Elite modifiers!)
   function generateFloorState(baseState, floor, seed, nodeMeta = null) {
     const config = getFloorConfig(floor);
     const rng = createRng(seed + floor * 7919 + (nodeMeta && nodeMeta.salt ? nodeMeta.salt : 0));
     const affixId = (nodeMeta && nodeMeta.affix) || (baseState.mode === 'daily' ? ['ice_slide', 'thunder_eye', 'wind_boost'][seed % 3] : 'none');
     const isElite = Boolean(nodeMeta && nodeMeta.kind === 'elite');
-    const isActBoss = Boolean((nodeMeta && nodeMeta.kind === 'boss') || config.isBossFloor);
-    const enemyList = [...config.enemies];
+    // A branching encounter follows the map, not the boss schedule of the linear campaign.
+    const isActBoss = nodeMeta?.kind ? nodeMeta.kind === 'boss' : Boolean(config.isBossFloor);
+    const enemyList = config.enemies.map((type) => !isActBoss && type === 'boss' ? 'brute' : type);
     if (isActBoss && !enemyList.includes('boss')) {
       enemyList[0] = 'boss';
     }
@@ -684,15 +727,15 @@
       const board = Array.from({ length: BOARD_SIZE }, () => Array(BOARD_SIZE).fill(TILE.FLOOR));
 
       // Place player near lower-center so the tactical vista opens cleanly upward
-      const px = config.isBossFloor ? 2 : 2 + Math.floor(rng() * 2);
-      const py = config.isBossFloor ? 4 : 3 + Math.floor(rng() * 2);
+      const px = isActBoss ? 2 : 2 + Math.floor(rng() * 2);
+      const py = isActBoss ? 4 : 3 + Math.floor(rng() * 2);
 
       // Candidate tiles for terrain features
       const terrainCandidates = [];
       for (let y = 0; y < BOARD_SIZE; y++) {
         for (let x = 0; x < BOARD_SIZE; x++) {
           if (x === px && y === py) continue;
-          if (config.isBossFloor && x === 2 && y === 1) continue; // reserve boss throne
+          if (isActBoss && x === 2 && y === 1) continue; // reserve boss throne
           terrainCandidates.push({ x, y });
         }
       }
@@ -812,17 +855,11 @@
       }
 
       const nextState = cloneState(baseState);
-      nextState.floor = floor;
-      nextState.affix = affixId;
-      nextState.isEliteFloor = isElite;
-      nextState.objective = isElite ? 'assassinate' : 'clear_all';
-      nextState.usedExtraTurnThisRound = false;
-      nextState.usedOpeningShift = false;
+      prepareFloor(nextState, floor, isActBoss, isElite, affixId);
       nextState.board = board;
       nextState.enemies = enemies;
       nextState.player.x = px;
       nextState.player.y = py;
-      nextState.undoLeft = 1;
       if (!setUpFloor(nextState, terrainCandidates)) continue;
       nextState.openingSpots = [{ x: px, y: py }];
       for (const d of [
@@ -852,33 +889,7 @@
           : BOARD_AFFIXES[affixId] && affixId !== 'none'
           ? `${BOARD_AFFIXES[affixId].name} · ${BOARD_AFFIXES[affixId].tag}`
           : config.subtitle);
-      nextState.isBossFloor = isActBoss;
-      nextState.turn = 1;
-      nextState.phase = 'player';
-      nextState.undoSnapshot = null;
-      nextState.pendingRelics = [];
-      nextState.pendingRoutes = [];
-      nextState.activeEvent = null;
-      nextState.player.shield = (hasRelic(nextState, 'first_strike') ? 1 : 0) + (nextState.nextFloorBonusShield || 0);
-      nextState.nextFloorBonusShield = 0;
-      if (nextState.nextFloorStartFullUlt) {
-        nextState.player.momentum = 3;
-        nextState.nextFloorStartFullUlt = false;
-      }
-      if (hasRelic(nextState, 'first_strike')) {
-        nextState.player.momentum = Math.min(3, Math.max(1, nextState.player.momentum || 0));
-        nextState.player.cooldowns.dash = 0;
-        nextState.player.cooldowns.pulse = 0;
-      } else {
-        nextState.player.cooldowns.dash = Math.min(nextState.player.cooldowns.dash, 1);
-        nextState.player.cooldowns.pulse = Math.min(nextState.player.cooldowns.pulse, 1);
-      }
-      nextState.tookDamageLastTurn = false;
-      nextState.rerollCost = 18;
-      if (getActiveSynergies(nextState).preservation) {
-        nextState.player.shield = Math.max(nextState.player.shield, 1);
-      }
-      // Redeploy surviving auto-chess allies cleanly near the player!
+      // Redeploy the surviving allies after terrain is final.
       repositionAlliesNearPlayer(nextState);
 
       refreshEnemyIntents(nextState);
@@ -886,7 +897,7 @@
       // Fairness check: ensure player is NOT starting under unavoidable damage on Turn 1
       const validActions = getValidPlayerActions(nextState);
       const safeMoves = validActions.filter((act) => {
-        if (act.type !== 'move' && act.type !== 'guard') return false;
+        if (act.stance || (act.type !== 'move' && act.type !== 'guard')) return false;
         const sim = simulatePlayerAction(nextState, act);
         return sim.damageTakenByPlayer === 0;
       });
@@ -907,20 +918,13 @@
     fallbackBoard[2][1] = TILE.PILLAR;
     fallbackBoard[1][4] = TILE.ABYSS;
     const nextState = cloneState(baseState);
-    nextState.floor = floor;
-    nextState.floorTitle = config.title;
-    nextState.floorSubtitle = config.subtitle;
-    nextState.isBossFloor = Boolean(config.isBossFloor);
+    prepareFloor(nextState, floor, isActBoss, isElite, affixId);
+    nextState.floorTitle = nodeMeta?.title || config.title;
+    nextState.floorSubtitle = nodeMeta?.subtitle || config.subtitle;
     nextState.board = fallbackBoard;
     nextState.player.x = 2;
     nextState.player.y = 4;
-    nextState.player.shield = hasRelic(nextState, 'first_strike') ? 1 : 0;
-    nextState.turn = 1;
-    nextState.phase = 'player';
-    nextState.undoLeft = 1;
-    nextState.undoSnapshot = null;
-    nextState.pendingRelics = [];
-    nextState.enemies = config.enemies.map((type, idx) => {
+    nextState.enemies = enemyList.map((type, idx) => {
       const spec = ENEMY_TYPES[type];
       const coords = [
         { x: 2, y: 1 },
@@ -928,7 +932,7 @@
         { x: 0, y: 1 },
         { x: 5, y: 3 },
         { x: 1, y: 0 },
-        { x: 4, y: 0 },
+        { x: 4, y: 0 }, { x: 5, y: 1 }, { x: 0, y: 3 },
       ];
       const pos = coords[idx % coords.length];
       return {
@@ -940,20 +944,14 @@
         y: pos.y,
         hp: spec.maxHp,
         maxHp: spec.maxHp,
+        isCommander: isElite && idx === 0,
         heavy: Boolean(spec.heavy),
         order: idx + 1,
         intent: null,
       };
     });
-    nextState.usedExtraTurnThisRound = false;
-    nextState.usedOpeningShift = false;
     nextState.openingSpots = [{ x: 2, y: 4 }, { x: 1, y: 4 }, { x: 3, y: 4 }];
     setUpFloor(nextState);
-    nextState.tookDamageLastTurn = false;
-    nextState.rerollCost = 18;
-    if (getActiveSynergies(nextState).preservation) {
-      nextState.player.shield = Math.max(nextState.player.shield, 1);
-    }
     repositionAlliesNearPlayer(nextState);
     refreshEnemyIntents(nextState);
     return nextState;
@@ -1018,6 +1016,7 @@
     const ascension = Math.max(0, Math.min(3, Number(options.ascension) || 0));
 
     const baseState = {
+      stanceId: null, stanceUsedThisFloor: false, inkRifts: [], flourish: 0,
       mode,
       heroId,
       useBranchingMap,
@@ -1084,6 +1083,7 @@
     }
 
     const st = {
+      stanceId: null, stanceUsedThisFloor: false, inkRifts: [], flourish: 0,
       mode: 'puzzle',
       seed: 9000 + idx,
       floor: pz.floorVisual || idx + 1,
@@ -1209,6 +1209,7 @@
 
     const isBoss = enemies.some((e) => e.type === 'boss');
     const st = {
+      stanceId: null, stanceUsedThisFloor: false, inkRifts: [], flourish: 0,
       mode: 'ai_custom',
       seed: Date.now() & 0x7fffffff,
       floor: isBoss ? 7 : Math.max(1, Math.min(6, Number(spec.biomeFloor ?? 3))),
@@ -1253,6 +1254,30 @@
     return st;
   }
 
+  function isSameAction(a, b) {
+    return Boolean(a && b && a.type === b.type && a.x === b.x && a.y === b.y &&
+      a.stance === b.stance && a.stanceTargetId === b.stanceTargetId &&
+      a.stanceDir?.dx === b.stanceDir?.dx && a.stanceDir?.dy === b.stanceDir?.dy);
+  }
+
+  function addStepVariants(state, move, actions) {
+    actions.push(move);
+    const stance = STANCES[state.stanceId]?.kind;
+    if (!stance || state.mode === 'puzzle' || state.stanceUsedThisFloor) return;
+    if (stance === 'poise') {
+      actions.push({ ...move, stance });
+      return;
+    }
+    const p = state.player;
+    if (!(p.momentum >= 1)) return;
+    for (const { dx, dy } of DIRS) {
+      if (dx * move.dx + dy * move.dy !== 0) continue;
+      const target = getUnitAt(state, p.x + dx, p.y + dy);
+      if (!target || target.isAlly || target.heavy || ENEMY_TYPES[target.type]?.heavy) continue;
+      actions.push({ ...move, stance, stanceTargetId: target.id, stanceDir: { dx, dy } });
+    }
+  }
+
   function getValidPlayerActions(state) {
     if (state.phase !== 'player' || state.player.hp <= 0) return [];
     const actions = [];
@@ -1273,7 +1298,7 @@
       } else if (!occ && state.board[ny][nx] === TILE.JAR) {
         actions.push({ type: 'strike_jar', x: nx, y: ny, dx: d.dx, dy: d.dy });
       } else if (!occ && isWalkableFloor(state.board, nx, ny)) {
-        actions.push({ type: 'move', x: nx, y: ny, dx: d.dx, dy: d.dy });
+        addStepVariants(state, { type: 'move', x: nx, y: ny, dx: d.dx, dy: d.dy }, actions);
       }
     }
 
@@ -1363,7 +1388,7 @@
     let dmg = amount;
     let blocked = 0;
 
-    if (target.id === 'player' && target.shield > 0) {
+    if ((target.id === 'player' || target.isAlly) && target.shield > 0) {
       blocked = Math.min(target.shield, dmg);
       target.shield -= blocked;
       dmg -= blocked;
@@ -1371,12 +1396,12 @@
       if (blocked > 0) {
         events.push({
           type: 'block',
-          targetId: 'player',
+          targetId: target.id,
           x: target.x,
           y: target.y,
           amount: blocked,
         });
-        if (getActiveSynergies(state).preservation) {
+        if (target.id === 'player' && getActiveSynergies(state).preservation) {
           state.player.momentum = Math.min(3, (state.player.momentum || 0) + 1);
           events.push({ type: 'synergy_trigger', path: 'preservation', x: target.x, y: target.y });
         }
@@ -1451,7 +1476,8 @@
   function claimStarIfPlayer(state, events) {
     const p = state.player;
     if (p.hp <= 0 || !inBounds(p.x, p.y)) return false;
-    if (state.board[p.y][p.x] === TILE.STAR) {
+    const well = state.board[p.y][p.x] === TILE.INKWELL;
+    if (well || state.board[p.y][p.x] === TILE.STAR) {
       state.board[p.y][p.x] = TILE.FLOOR;
       const blessed = hasRelic(state, 'star_blessing');
       const healed = blessed && p.hp < p.maxHp ? 1 : 0;
@@ -1463,9 +1489,13 @@
       state.stats.starsClaimed++;
       state.score += 35;
       events.push({
-        type: 'star_claim', x: p.x, y: p.y, momentum: p.momentum, shield: p.shield,
+        type: 'star_claim', well, x: p.x, y: p.y, momentum: p.momentum, shield: p.shield,
         momentumGain: p.momentum - momentumBefore, shieldGain: p.shield - shieldBefore, healed,
       });
+      if (well) {
+        (state.inkRifts ||= []).push({ x: p.x, y: p.y, turnsLeft: 1 });
+        events.push({ type: 'ink_open', x: p.x, y: p.y });
+      }
       if (healed) events.push({ type: 'heal', x: p.x, y: p.y, amount: healed });
       return true;
     }
@@ -1478,7 +1508,7 @@
     state.stats.kills += 1;
     if (meta.blast === 'jar') state.stats.jarKills++;
     const flankKill = meta.flankedId === enemy.id;
-    const extraGold = flankKill && hasRelic(state, 'exploit') ? 15 : 0;
+    const extraGold = !enemy.isReinforcement && flankKill && hasRelic(state, 'exploit') ? 15 : 0;
     let bonus = 0;
     if (meta.cause === 'abyss') {
       state.stats.abyssKills += 1;
@@ -1491,7 +1521,7 @@
       state.stats.friendlyFireKills += 1;
       bonus += 50;
     }
-    const goldGain =
+    const goldGain = enemy.isReinforcement ? 0 :
       (spec ? spec.gold || 8 : 8) +
       (meta.cause === 'abyss' ? 4 : 0) +
       (meta.friendlyFire ? 6 : 0) + extraGold;
@@ -1671,6 +1701,7 @@
         toX: nx,
         toY: ny,
       });
+      if (unit.id === 'player' && state.board[ny][nx] === TILE.INKWELL) claimStarIfPlayer(state, events);
       if (state.board[ny][nx] === TILE.THUNDER && unit.id !== 'player' && !unit.isAlly && unit.hp > 0) {
         events.push({ type: 'thunder_strike', targetId: unit.id, x: nx, y: ny, dmg: 2 });
         applyDamage(state, unit, 2, { ...meta, cause: 'thunder', source: 'thunder_eye' }, events);
@@ -1843,19 +1874,75 @@
       const j = Math.floor(rng() * (i + 1));
       [copy[i], copy[j]] = [copy[j], copy[i]];
     }
+    if (state.floor === 1 && !state.stanceId && state.phase !== 'market_choice') {
+      const trio = Object.keys(PATHS).map((path) => copy.find((r) => r.path === path));
+      if (trio.every(Boolean)) return trio.map((r) => r.id);
+    }
     return copy.slice(0, 3).map((r) => r.id);
   }
 
+  function routIfBeheaded(state, events) {
+    if (state.objective !== 'assassinate' || state.player.hp <= 0) return;
+    const commander = state.enemies.find((e) => e.isCommander);
+    if (!commander || commander.hp > 0) return;
+    const routedIds = getLivingEnemies(state).map((enemy) => {
+      enemy.hp = 0;
+      return enemy.id;
+    });
+    if (routedIds.length) events.push({ type: 'commander_routed', routedIds, x: commander.x, y: commander.y });
+  }
+
+  function resolveInkRifts(state, events) {
+    const pending = state.inkRifts || [];
+    state.inkRifts = [];
+    for (const { x, y, turnsLeft } of pending) {
+      if (!getLivingEnemies(state).length || state.player.hp <= 0) break;
+      // First enemy phase arms the rift. The next real enemy phase resolves it.
+      if (turnsLeft > 0) {
+        state.inkRifts.push({ x, y, turnsLeft: turnsLeft - 1 });
+        continue;
+      }
+      const unit = getUnitAt(state, x, y);
+      if (unit) {
+        const hostile = unit.id !== 'player' && !unit.isAlly;
+        const reward = hostile ? 12 : 0;
+        state.gold = (state.gold || 0) + reward;
+        events.push({ type: 'ink_seal', x, y, targetId: unit.id, hostile, reward });
+        applyDamage(state, unit, 1, { cause: 'ink_seal', source: 'ink_seal' }, events);
+        routIfBeheaded(state, events);
+      } else {
+        const { name, glyph } = ENEMY_TYPES.striker;
+        const order = state.enemies.length + 1;
+        const unit = { id: 'ink_' + state.floor + '_' + order, type: 'striker', name, glyph, x, y,
+          hp: 2, maxHp: 2, heavy: false, exposed: false, order, isReinforcement: true, intent: null };
+        state.enemies.push(unit);
+        events.push({ type: 'ink_spawn', x, y, enemyId: unit.id });
+      }
+    }
+  }
+
+  // Presentation only. Never feed flourish back into damage, resources or AI.
+  function measureFlourish(events, clear, extra, wasExtra) {
+    if (wasExtra && clear) return 4;
+    if (extra) return 3;
+    const kinds = new Set();
+    for (const ev of events) {
+      if (['collision', 'slam', 'abyss_resist'].includes(ev.type)) kinds.add('impact');
+      if (['flank_break', 'ink_seal', 'abyss_drop', 'thunder_strike'].includes(ev.type)) kinds.add(ev.type);
+      if (['jar_explode', 'cinder_chain_boom'].includes(ev.type)) kinds.add('blast');
+      if (ev.type === 'damage' && ev.friendlyFire) kinds.add('borrow');
+    }
+    return Math.min(2, kinds.size);
+  }
+
   // Execute one complete turn (Player Action -> Auto-Chess Allies -> Enemy Phase -> Cleanup / Transition)
-  function executeTurn(prevState, action, options = {}) {
+  function executeTurn(prevState, action) {
     if (prevState.phase !== 'player' || prevState.player.hp <= 0) {
       return { state: prevState, events: [], valid: false };
     }
 
     const validActions = getValidPlayerActions(prevState);
-    const matched = validActions.find(
-      (a) => a.type === action.type && a.x === action.x && a.y === action.y
-    );
+    const matched = validActions.find((a) => isSameAction(a, action));
     if (!matched) {
       return { state: prevState, events: [], valid: false };
     }
@@ -1863,7 +1950,7 @@
     const state = cloneState(prevState);
     state.stats = { ...createStats(), ...state.stats };
     // Keep only the reversible moves allowed by this floor, including consecutive undos.
-    if (!options.isSimulation && state.undoLeft > 0) {
+    if (state.undoLeft > 0) {
       const snapshot = cloneState(prevState);
       let oldest = snapshot;
       for (let i = 1; i < state.undoLeft && oldest.undoSnapshot; i++) oldest = oldest.undoSnapshot;
@@ -1887,9 +1974,23 @@
       const fromY = p.y;
       p.x = matched.x;
       p.y = matched.y;
-      p.momentum = Math.max(0, (p.momentum || 0) - 1);
+      if (matched.stance === 'poise') p.shield = Math.min(3, (p.shield || 0) + 1);
+      else p.momentum = Math.max(0, (p.momentum || 0) - 1);
       events.push({ type: 'player_move', fromX, fromY, toX: p.x, toY: p.y });
+      if (matched.stance) {
+        state.stanceUsedThisFloor = true;
+        const target = getEnemyById(state, matched.stanceTargetId);
+        events.push({ type: 'stance_step', stance: matched.stance, targetId: target?.id,
+          fromX, fromY, x: p.x, y: p.y, sideX: target?.x, sideY: target?.y });
+      }
       claimStarIfPlayer(state, events);
+      if (matched.stanceTargetId) {
+        const target = getEnemyById(state, matched.stanceTargetId);
+        const { dx, dy } = matched.stanceDir;
+        const sign = matched.stance === 'pull' ? -1 : 1;
+        // Forced displacement never recomputes the locked attack.
+        pushUnit(state, target, dx * sign, dy * sign, 1, { source: 'player' }, events);
+      }
     } else if (matched.type === 'strike_jar') {
       p.momentum = Math.min(3, (p.momentum || 0) + 1);
       events.push({
@@ -2081,12 +2182,15 @@
       const hero = getHeroSpec(state);
       p.momentum = 0;
       const targets = getLivingEnemies(state);
+      const focus = hero.id === 'ember_artificer' ? [...targets].sort((a,b) => b.hp - a.hp).slice(0, 3) : targets;
       events.push({
         type: 'hero_ultimate',
         heroId: hero.id,
         x: p.x,
         y: p.y,
-        targetIds: targets.map((t) => t.id),
+        targetIds: focus.map((t) => t.id),
+        targets: focus.map(({x,y}) => ({x,y})),
+        frozenTiles: hero.id === 'frost_guqin' ? targets.flatMap((e) => getAttackImpact(state, e).tiles) : [],
       });
 
       if (hero.id === 'frost_guqin') {
@@ -2099,8 +2203,7 @@
           }
         }
       } else if (hero.id === 'ember_artificer') {
-        const top3 = [...targets].sort((a, b) => b.hp - a.hp).slice(0, 3);
-        for (const e of top3) {
+        for (const e of focus) {
           if (e.hp <= 0) continue;
           applyDamage(state, e, 2, { cause: 'ultimate', source: 'player' }, events);
           if (e.hp > 0) {
@@ -2132,30 +2235,7 @@
       resolveAlliesPhase(state, events);
     }
 
-    // Snapshot post-player+ally state for live preview overlays
-    const postPlayerEnemySnapshot = state.enemies.map((e) => ({
-      id: e.id,
-      type: e.type,
-      x: e.x,
-      y: e.y,
-      hp: e.hp,
-      maxHp: e.maxHp,
-      intent: e.intent ? { ...e.intent } : null,
-      impact: e.hp > 0 ? getAttackImpact(state, e) : { tiles: [], hitUnitIds: [] },
-    }));
-
-    // Elite Assassination check: if Commander died, minions immediately rout!
-    if (state.objective === 'assassinate' && state.player.hp > 0) {
-      const commander = state.enemies.find((e) => e.isCommander);
-      if (commander && commander.hp <= 0 && getLivingEnemies(state).length > 0) {
-        const routedIds = [];
-        for (const e of getLivingEnemies(state)) {
-          e.hp = 0;
-          routedIds.push(e.id);
-        }
-        events.push({ type: 'commander_routed', routedIds, x: commander.x, y: commander.y });
-      }
-    }
+    routIfBeheaded(state, events);
 
     // "神之一手 · 再动" Brilliant Move Extra Turn Check (2+ kills, jar/cinder chain kill, or flank/backstab kill!)
     const phase1Kills = events.filter((ev) => ev.type === 'kill');
@@ -2172,6 +2252,22 @@
       state.player.hp > 0 &&
       getLivingEnemies(state).length > 0 &&
       (phase1Kills.length >= 2 || hasChainKill || hasFlankKill);
+
+    // A seal can remove a locked attacker, or a new soldier can intercept a shot.
+    // Snapshot only once these changes have settled and before any enemy moves.
+    if (!triggeredBrilliant && state.player.hp > 0 && getLivingEnemies(state).length) {
+      resolveInkRifts(state, events);
+    }
+    const postPlayerEnemySnapshot = state.enemies.map((e) => ({
+      id: e.id,
+      type: e.type,
+      x: e.x,
+      y: e.y,
+      hp: e.hp,
+      maxHp: e.maxHp,
+      intent: e.intent ? { ...e.intent } : null,
+      impact: !triggeredBrilliant && e.hp > 0 && state.player.hp > 0 ? getAttackImpact(state, e) : { tiles: [], hitUnitIds: [] },
+    }));
 
     // Two separate self-destructs or kills by a single ultimate are not a chain.
     function recordBlastChains() {
@@ -2196,6 +2292,10 @@
     }
 
     function finishTurn(floorCleared, extraTurn = false, nextState = state) {
+      if (floorCleared) state.inkRifts = [];
+      const flourish = measureFlourish(events, floorCleared, extraTurn, prevState.usedExtraTurnThisRound);
+      state.flourish = Math.max(state.flourish || 0, flourish);
+      if (flourish) events.push({ type: 'flourish', level: flourish, x: p.x, y: p.y });
       return {
         state: nextState, events, playerPhaseCount, postPlayerEnemySnapshot, playerHits, valid: true,
         summary: {
@@ -2227,7 +2327,10 @@
           ? '机关连爆绝杀'
           : '破绽必杀';
       events.push({ type: 'brilliant_extra_turn', reason, x: p.x, y: p.y });
+      const pulled = matched.stance === 'pull' && getEnemyById(state, matched.stanceTargetId);
+      const locked = pulled?.intent;
       refreshEnemyIntents(state);
+      if (locked?.type === 'attack') pulled.intent = locked;
       return finishTurn(false, true);
     }
 
@@ -2235,6 +2338,7 @@
 
     // --- PHASE 2: ENEMY PHASE ---
     if (getLivingEnemies(state).length > 0 && state.player.hp > 0) {
+      // A new reinforcement has no intent until the normal end-of-turn refresh.
       const orderedEnemies = [...state.enemies]
         .filter((e) => e.hp > 0)
         .sort((a, b) => a.order - b.order);
@@ -2386,6 +2490,7 @@
             enemy.exposed = stepsMoved >= 2;
           }
         }
+        routIfBeheaded(state, events);
       }
     }
 
@@ -2428,6 +2533,7 @@
           state.pendingRelics = choices;
           events.push({ type: 'floor_clear', floor: state.floor, choices, gold: floorGold });
         } else {
+          state.journeyStep = state.floor + 1;
           const nextFloorState = generateFloorState(state, state.floor + 1, state.seed);
           events.push({ type: 'floor_clear', floor: state.floor, choices: [], gold: floorGold });
           return finishTurn(true, false, nextFloorState);
@@ -2451,7 +2557,7 @@
 
   // Pure dry-run preview used by Canvas hover overlay & tactical advisor
   function simulatePlayerAction(state, action) {
-    const res = executeTurn(state, action, { isSimulation: true });
+    const res = executeTurn(state, action);
     if (!res.valid) return null;
 
     const friendlyFireHits = res.events.filter(
@@ -2511,6 +2617,9 @@
       cinderChainBooms,
       flankBreaks,
       shieldBlocked,
+      inkOpened: res.events.some((ev) => ev.type === 'ink_open'),
+      inkSeal: res.events.find((ev) => ev.type === 'ink_seal'),
+      reinforcement: res.events.find((ev) => ev.type === 'ink_spawn'),
       starClaimed,
       extraTurn,
       predictedEnemyMoves: [...enemyMoveMap.values()],
@@ -2723,6 +2832,10 @@
     }
     const next = cloneState(state);
     next.relics.push(relicId);
+    if (!next.stanceId && next.mode !== 'puzzle') {
+      const path = RELICS.find((r) => r.id === relicId)?.path;
+      next.stanceId = Object.keys(STANCES).find((id) => STANCES[id].path === path) || null;
+    }
     if (relicId === 'crimson_edge') {
       next.player.maxHp += 1;
       next.player.hp = Math.min(next.player.maxHp, next.player.hp + 1);
@@ -2730,6 +2843,7 @@
     if (next.useBranchingMap && !next.endless) {
       return enterNextJourneyMap(next);
     }
+    next.journeyStep = next.floor + 1;
     return generateFloorState(next, next.floor + 1, next.seed);
   }
 
@@ -2786,6 +2900,7 @@
       next.pendingRelics = choices;
       return next;
     }
+    next.journeyStep = next.floor + 1;
     return generateFloorState(next, next.floor + 1, next.seed);
   }
 
@@ -2805,7 +2920,6 @@
     const actions = getValidPlayerActions(state);
     if (actions.length === 0) return { best: null, ranked: [] };
 
-    const startEnemyHp = state.enemies.reduce((s, e) => s + Math.max(0, e.hp), 0);
     const cols = ['一', '二', '三', '四', '五', '六'];
     const rows = ['甲', '乙', '丙', '丁', '戊', '己'];
 
@@ -2813,8 +2927,9 @@
       .map((act, idx) => {
         const sim = simulatePlayerAction(state, act);
         if (!sim) return null;
-        const endEnemyHp = sim.nextState.enemies.reduce((s, e) => s + Math.max(0, e.hp), 0);
-        const dmgDealt = Math.max(0, startEnemyHp - endEnemyHp);
+        const remaining = new Map(sim.nextState.enemies.map((e) => [e.id, e.hp]));
+        const dmgDealt = state.enemies.reduce((sum, e) =>
+          sum + Math.max(0, e.hp - (remaining.get(e.id) || 0)), 0);
         const abyssKills = sim.abyssDrops.filter((e) => e.targetId !== 'player').length;
 
         let score = 0;
@@ -2827,12 +2942,19 @@
         score += (sim.slams.length + sim.collisions.length) * 40;
         score += dmgDealt * 22;
         score += sim.blocks.length * 14;
+        if (sim.inkSeal?.hostile) score += 46;
+        if (sim.reinforcement) score -= 38;
+        if (sim.extraTurn) score += 60;
+        if (act.stance) score -= 4; // Save the once-per-floor step when the outcomes tie.
         if (act.type === 'strike' || act.type === 'pulse' || act.type === 'dash') score += 8;
         if (act.type === 'guard' && sim.blocks.length === 0) score -= 12;
 
         const coord = `(${cols[act.x]}·${rows[act.y]})`;
         let label = '';
-        if (act.type === 'move') label = `步移至 ${coord}`;
+        if (act.type === 'move') {
+          const side = act.stanceDir && DIRS.find((d) => d.dx === act.stanceDir.dx && d.dy === act.stanceDir.dy);
+          label = act.stance ? STANCES[state.stanceId].name + (side ? ' · ' + side.label + '侧敌' : '') + ' → ' + coord : '步移至 ' + coord;
+        }
         else if (act.type === 'strike_jar') label = `击碎 ${coord}「爆墨坛」`;
         else if (act.type === 'strike') {
           const t = state.enemies.find((e) => e.id === act.targetId);
@@ -2847,7 +2969,10 @@
         if (sim.extraTurn) traits.push('神之一手 · 再动');
         if (sim.chainBlast) traits.push('爆墨连爆');
         if (sim.flankBreaks.length) traits.push('破绽破甲');
-        if (sim.starClaimed) traits.push('天元踏星');
+        if (sim.inkOpened) traits.push('活砚涌墨');
+        else if (sim.starClaimed) traits.push('天元踏星');
+        if (sim.inkSeal) traits.push(sim.inkSeal.hostile ? '封口压杀 +12玉' : '以身封口');
+        if (sim.reinforcement) traits.push('援兵入阵');
         if (abyssKills > 0) traits.push(`推落墨渊×${abyssKills}`);
         if (sim.friendlyFireHits.length > 0) traits.push(`诱敌误伤×${sim.friendlyFireHits.length}`);
         if (sim.slams.length + sim.collisions.length > 0) traits.push('撞击增伤');
@@ -2897,6 +3022,7 @@
     createPuzzleGame,
     createCustomArenaGame,
     generateFloorState,
+    isSameAction,
     getValidPlayerActions,
     executeTurn,
     simulatePlayerAction,

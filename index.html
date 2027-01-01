@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <title>寸步 · 墨阵 — INKSTEP · 仙舟演武</title>
+  <title>寸步 · 墨阵 4.0 — 借刀成阵 · INKSTEP</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -20,7 +20,7 @@
           <span class="profile-avatar"><img id="lobbyHeroAvatar" src="assets/sprites/hero.png" alt="" /></span>
           <span class="profile-meta">
             <span id="lobbyHeroTag">墨剑客</span>
-            <small>INKSTEP <i>3.0</i></small>
+            <small>INKSTEP <i>4.0</i></small>
           </span>
         </button>
         <div class="lobby-top-actions">
@@ -39,8 +39,8 @@
         <div class="lobby-scenic-window">
           <div class="lobby-inscription">
             <h1 class="lobby-title" aria-label="寸步 · 墨阵"><span>寸步</span><span>墨阵</span></h1>
-            <span class="caption-quote">一剑入局　寸步争先</span>
-            <span class="caption-seal">演武</span>
+            <span class="caption-quote">寸步之间　借万军之势</span>
+            <span class="caption-seal">借刀成阵</span>
           </div>
           <div class="lobby-record-strip">
             <span>最高分 <b id="lobbyBestScore">0</b></span>
@@ -120,29 +120,31 @@
             <div class="crest-heading-line">
               <span class="crest-floor" id="floorTag">1/9</span>
               <span class="crest-title" id="floorTitle">初入墨阵</span>
-              <span class="crest-affix hidden" id="affixBadge">玄冰滑道</span>
+              <span class="gold-inline" title="墨玉"><span class="gold-gem">墨玉 </span><b id="goldVal">15</b></span>
             </div>
+            <div class="crest-dots" id="floorDots" aria-hidden="true"></div>
+          </div>
+
+          <nav class="hud-utility-bar" aria-label="系统功能">
+            <button type="button" class="hsr-orb-btn orb-speed" id="btnSpeed" title="切换战斗节奏（1× 从容 / 1.5× 疾行）">1×</button>
+            <button type="button" class="hsr-orb-btn orb-advisor" id="btnAdvisor" title="询问 DeepSeek 墨灵军师 [A]">军师</button>
+            <button type="button" class="hsr-orb-btn" id="btnCodex" title="卷宗、羁绊与 DeepSeek 设置 [H]">卷宗</button>
+            <button type="button" class="hsr-orb-btn" id="btnMore" aria-label="更多" aria-expanded="false" aria-controls="moreMenu">⋯</button>
+            <div id="moreMenu" class="more-menu hidden" role="group" aria-label="战局与设置">
             <div class="crest-meta-line">
               <span class="crest-mode" id="modeBadge">演武</span>
               <span class="crest-sep">·</span>
               <span class="crest-round" id="turnPill">R01</span>
               <span class="crest-sep">·</span>
               <span class="crest-score">分 <b id="scoreVal">0</b></span>
-              <span class="crest-sep">·</span>
-              <span class="gold-inline" title="墨玉"><span class="gold-gem">玉 </span><b id="goldVal">15</b></span>
+              <span class="crest-affix hidden" id="affixBadge">玄冰滑道</span>
+              </div>
+              <button type="button" data-caption="棋盘皮肤" class="hsr-orb-btn orb-skin" id="btnSkin" title="切换棋盘四季皮肤">季</button>
+              <button type="button" data-caption="背景配乐" class="hsr-orb-btn music-btn" id="btnMusic" title="背景配乐：墨阵古刹 [M]">乐</button>
+              <button type="button" data-caption="战斗音效" class="hsr-orb-btn" id="btnSound" title="切换音效">声</button>
+              <button type="button" data-caption="重新开局" class="hsr-orb-btn" id="btnRestart" title="重开当前战局">重</button>
+              <button type="button" data-caption="返回大厅" class="hsr-orb-btn" id="btnLobby" title="返回模式大厅">厅</button>
             </div>
-            <div class="crest-dots" id="floorDots" aria-hidden="true"></div>
-          </div>
-
-          <nav class="hud-utility-bar" aria-label="系统功能">
-            <button type="button" class="hsr-orb-btn orb-advisor" id="btnAdvisor" title="询问 DeepSeek 墨灵军师 [A]">✦</button>
-            <button type="button" class="hsr-orb-btn orb-skin" id="btnSkin" title="切换棋盘四季皮肤">季</button>
-            <button type="button" class="hsr-orb-btn orb-speed" id="btnSpeed" title="切换战斗节奏（1× 从容 / 1.5× 疾行）">1×</button>
-            <button type="button" class="hsr-orb-btn" id="btnCodex" title="卷宗、羁绊与 DeepSeek 设置 [H]">卷</button>
-            <button type="button" class="hsr-orb-btn music-btn" id="btnMusic" title="背景配乐：墨阵古刹 [M]">乐</button>
-            <button type="button" class="hsr-orb-btn" id="btnSound" title="切换音效">声</button>
-            <button type="button" class="hsr-orb-btn" id="btnRestart" title="重开当前战局">重</button>
-            <button type="button" class="hsr-orb-btn" id="btnLobby" title="返回模式大厅">厅</button>
           </nav>
         </div>
 
@@ -173,6 +175,7 @@
         <div class="hover-toast idle" id="readoutBar" aria-live="polite">
           <span class="toast-headline" id="readoutHeadline"></span>
           <span class="toast-tags" id="readoutTags"></span>
+          <span id="stepChoices" role="group" aria-label="选择步法"></span>
         </div>
       </div>
 
@@ -191,6 +194,11 @@
 
         <div class="codex-pane" id="paneRules" role="tabpanel">
           <ul class="codex-rules">
+            <li class="codex-edition"><strong>INKSTEP 4.0</strong>　借刀成阵</li>
+            <li><strong>一印一式</strong>　首阵选印定步法，每阵一次。点移动格后选金印预演，再点落子。鼠标悬停时可按 Shift 切换，回车确认。定子与残局不触发。</li>
+            <li><strong>迅影 · 牵袖</strong>　耗一势，将侧方一敌牵入原格，锁攻方向不变。<strong>破军 · 拨山</strong>　耗一势，侧敌向外退一格。两式均不能挪动重型。<strong>玄壁 · 回身</strong>　保留战意并得一盾。</li>
+            <li><strong>活砚涌墨</strong>　第二幕起，紫砚可得二势一盾。下一次落子后、敌动前，裂口压伤占位者 1 点，压敌得 12 玉，空位则涌出两血步卒。援兵当轮不动，击杀无玉。再动不计时。</li>
+            <li><strong>留势</strong>　跨阵最多留二势。听琴可满势入阵，先手印保底一势一盾并清空冷却。</li>
             <li><strong>定子开局</strong>　首回合可点亮起的候选格，免费换位一次。敌人会重新瞄准。轻点可跳过登场。</li>
             <li><strong>看阵落子</strong>　点行动序里的敌兵查看棋规、路线和破绽，再点解除。触屏点格预览，再点确认。鼠标、拖动与方向键遇到失血也会先提示。</li>
             <li><strong>看清落点</strong>　「危」表示这手会失血，「再」可触发再动，「爆」可引发连爆。先看红色警示，再决定是否出手。</li>

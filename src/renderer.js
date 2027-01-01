@@ -202,6 +202,8 @@
       this.aiBeacon = null;
 
       this.time = 0;
+      this.inkEffects = [];
+      this.ultimateSeen = false;
       this.hitstopClock = 0;
       this.lastFrameTs = 0;
       this.hitstopRemaining = 0;
@@ -350,8 +352,10 @@
       const availH = Math.max(190, cssH - topSafe - bottomSafe);
       const frontW = Math.min(cssW * .894, availH * .89);
       const backW = frontW * .81;
-      const boardH = Math.min(availH * .72, frontW * .965);
-      const boardTopY = Math.round(topSafe + (availH - boardH) * .48);
+      // Leave space for the temporary step selector without covering row six.
+      const bottomGap = Math.min(82, availH * .21);
+      const boardH = Math.min(availH * .72, frontW * .965, availH - bottomGap - frontW * .14);
+      const boardTopY = Math.round(topSafe + Math.min((availH - boardH) * .48, availH - boardH - bottomGap));
       this.hudTop = topSafe;
       this.hudBottom = bottomSafe;
       this.boardLayer = null;
@@ -468,6 +472,7 @@
       this.tileHints = [];
       this.skillHints = new Map();
       for (const act of validActions) {
+        if (act.stance) continue; // A plain move must not inherit its variant's warning.
         const pv = E.simulatePlayerAction(state, act);
         const mark = pv?.damageTakenByPlayer > 0 ? '危' : pv?.extraTurn ? '再' : pv?.chainBlast ? '爆' : '';
         if (!mark) continue;
@@ -1079,14 +1084,20 @@
       }
 
       const events = turnResult.events || [];
-      const floorClearedThisTurn = events.some((ev) => ev.type === 'floor_clear' || ev.type === 'victory');
+      const flourish = events.find((ev) => ev.type === 'flourish');
+      let step = null;
+      if (flourish) this.displayState.flourish = Math.max(prevState.flourish || 0, flourish.level);
+      const trace = [{x:prevState.player.x,y:prevState.player.y}];
+      for (const ev of events) {
+        if (['damage','kill','flank_break','jar_explode','cinder_chain_boom','ink_seal','slam','collision','abyss_drop'].includes(ev.type)) {
+          if (trace.at(-1).x !== ev.x || trace.at(-1).y !== ev.y) trace.push({x:ev.x,y:ev.y});
+        }
+      }
       let killCombo = 0;
-      let playedMajorCutInThisTurn = false;
+      const ultimate = events.some((ev) => ev.type === 'hero_ultimate');
       let allyPhaseShown = false;
       let enemyPhaseShown = false;
 
-      // Count remaining living enemies in displayState so we detect the final clearing blow accurately
-      const countLivingEnemies = () => this.displayState.enemies.filter((e) => e.hp > 0).length;
       const heroSpec = E.getHeroSpec(this.displayState);
       const heroId = heroSpec ? heroSpec.id : 'ink_blade';
 
@@ -1114,7 +1125,55 @@
         }
 
         onEvent?.(ev, i);
-        if (ev.type === 'player_move') {
+        if (ev.type === 'flourish') {
+          if (ev.level <= 2 && ev.level > (prevState.flourish || 0)) {
+            this.audio.playFlourish?.(ev.level, this._tilePan(ev.x,ev.y));
+            this.showPhaseBanner(ev.level===1 ? '起势' : '成势', '', '#e8c788', .46);
+          } else if (ev.level===4) {
+            this.audio.playFlourish?.(4,0);
+            this._inkEffect('finish', {trace}, 920);
+            await this._delay(920);
+          }
+        } else if (ev.type === 'stance_step') {
+          step = ev;
+          const pan = this._tilePan(ev.x,ev.y);
+          if (ev.stance === 'poise') {
+            this.displayState.player.shield = Math.min(3,(this.displayState.player.shield||0)+1);
+            this.spawnRipple(ev.x,ev.y,this.tw*1.18,'#e7c67a',8,3);
+            this.audio.playGuard(pan);
+          } else {
+            const pull = ev.stance === 'pull';
+            this._inkEffect(pull ? 'sleeve' : 'shove', ev, pull ? 375 : 285);
+            if (pull) this.audio.playDash(pan);
+            else {
+              this.audio.playPulse(pan);
+              this.triggerCameraKick(ev.fromX,ev.fromY,ev.sideX,ev.sideY,4);
+            }
+            await this._wait(pull?58:45);
+          }
+        } else if (ev.type === 'ink_open') {
+          (this.displayState.inkRifts ||= []).push({x:ev.x,y:ev.y,turnsLeft:1});
+          this.spawnRipple(ev.x,ev.y,this.tw*1.38,'#98709c',4,3);
+        } else if (ev.type === 'ink_seal' || ev.type === 'ink_spawn') {
+          this.displayState.inkRifts = this.displayState.inkRifts.filter((r)=>r.x!==ev.x || r.y!==ev.y);
+          const pan = this._tilePan(ev.x,ev.y);
+          this._inkEffect('vortex',ev,510);
+          if (ev.type === 'ink_spawn') {
+            this.audio.playAbyss(pan);
+            const enemy = turnResult.state.enemies.find((e)=>e.id===ev.enemyId);
+            if (enemy) {
+              const arrival = {...enemy,hp:2,x:ev.x,y:ev.y,intent:null};
+              this.displayState.enemies.push(arrival);
+              this._registerVisual(arrival,1);
+            }
+            this.spawnPopup(ev.x,ev.y,'援卒入阵','#efcbff',1.16,78);
+          } else {
+            this.audio.playBlock(pan);
+            this.triggerHitstop(.046);
+            this.spawnPopup(ev.x,ev.y,ev.hostile?'封口压杀 +12玉':'以身封口','#ffdfa0',1.15,82);
+          }
+          await this._wait(395);
+        } else if (ev.type === 'player_move') {
           this._setActingUnit('player');
           this.displayState.player.x = ev.toX;
           this.displayState.player.y = ev.toY;
@@ -1137,7 +1196,7 @@
           const pan = this._tilePan(ev.toX, ev.toY);
           this._animateUnitBump('player', ev.dx, ev.dy);
           if (ev.empowered) {
-            playedMajorCutInThisTurn = true;
+            this.audio.playEmpoweredStrike(pan);
             this.spawnAfterimages(this.displayState.player, ev.fromX, ev.fromY, ev.toX, ev.toY, 3, '#F6CF75');
             this.spawnSlash(ev.fromX, ev.fromY, ev.toX, ev.toY, PALETTE.goldBright, 17, 42, {
               style: 'cross',
@@ -1146,15 +1205,8 @@
             this.spawnDecal(ev.toX, ev.toY, 'crack', 'rgba(34, 26, 22, 0.5)', 0.68, 3.2);
             this.triggerCameraKick(ev.fromX, ev.fromY, ev.toX, ev.toY, 11);
             this.spawnPopup(ev.toX, ev.toY, '破势斩!', PALETTE.goldBright, 1.32, 104);
-            await this.playStarRailCutIn({
-              title: '破势 · 断墨',
-              subtitle: 'SWORD INTENT · UNLEASHED',
-              gx: ev.toX,
-              gy: ev.toY,
-              accent: '#F8DC88',
-              secondary: '#E64E3D',
-              pan,
-            });
+            this.triggerHitstop(.066);
+            await this._wait(245);
           } else {
             this.spawnSlash(ev.fromX, ev.fromY, ev.toX, ev.toY, PALETTE.vermilionBright, 13, 38, {
               style: 'arc',
@@ -1275,21 +1327,22 @@
           await this._wait(250);
         } else if (ev.type === 'hero_ultimate') {
           this._setActingUnit('player');
-          playedMajorCutInThisTurn = true;
+          const fast = this.ultimateSeen;
+          this.ultimateSeen = true;
           const hero = (C.HEROES && C.HEROES[ev.heroId]) || E.getHeroSpec(this.displayState);
           const pan = this._tilePan(ev.x, ev.y);
           this.spawnDecal(ev.x, ev.y, 'rune', hero.accent, 1.3, 3.2);
-          await this.playStarRailCutIn({
-            title: hero.ult.name,
-            subtitle: hero.ult.en,
-            gx: ev.x,
-            gy: ev.y,
-            accent: hero.accent,
-            secondary: hero.secondary,
-            pan,
-            heroId: hero.id,
-            isUltimate: true,
-          });
+          if (!fast) {
+            await this.playStarRailCutIn({
+              title: hero.ult.name, subtitle: hero.ult.en, gx: ev.x, gy: ev.y,
+              accent: hero.accent, secondary: hero.secondary, pan, heroId: hero.id, isUltimate: true,
+            });
+          } else {
+            this.audio.playUltimate(hero.id,pan);
+          }
+          const duration = fast ? 850 : 720;
+          this._inkEffect('ultimate',ev,duration);
+          await this._delay(duration*.52);
           for (const tid of ev.targetIds || []) {
             const tu = this._findDisplayUnit(tid);
             if (tu) {
@@ -1297,7 +1350,7 @@
               this.spawnParticles(tu.x, tu.y, 14, hero.accent, 190, [2.2, 5.0], 34, 'spark');
             }
           }
-          await this._wait(180);
+          await this._delay(duration*.48);
         } else if (ev.type === 'thunder_strike') {
           const pan = this._tilePan(ev.x, ev.y);
           if (typeof this.audio.playThunder === 'function') this.audio.playThunder(pan);
@@ -1342,10 +1395,14 @@
           }
           const vis = this.unitVisuals.get(ev.targetId);
           const keepFacing = vis ? vis.facing : 1;
-          this._animateUnitSlide(ev.targetId, ev.toX, ev.toY, 0.17 * this.paceScale, 11);
+          const variant = step?.targetId === ev.targetId ? step.stance : null;
+          this._animateUnitSlide(ev.targetId, ev.toX, ev.toY,
+            (variant==='pull' ? .24 : variant==='shove' ? .115 : .17) * this.paceScale,
+            variant==='pull' ? 2 : variant==='shove' ? 5 : 11);
           if (vis) vis.facing = keepFacing;
           this.spawnParticles(ev.toX, ev.toY, 5, 'rgba(138, 126, 108, 0.5)', 75, [1.8, 3.5], 6, 'ink');
-          await this._wait(155);
+          await this._wait(variant==='pull' ? 240 : variant==='shove' ? 115 : 155);
+          if (variant) step=null;
         } else if (ev.type === 'slam') {
           const pan = this._tilePan(ev.x, ev.y);
           this._animateUnitBump(ev.targetId, ev.dx, ev.dy);
@@ -1388,7 +1445,6 @@
         } else if (ev.type === 'abyss_drop') {
           const pan = this._tilePan(ev.x, ev.y);
           const u = this._findDisplayUnit(ev.targetId);
-          const isFinalBlow = ev.targetId !== 'player' && floorClearedThisTurn && countLivingEnemies() <= 1;
           const vis = this.unitVisuals.get(ev.targetId);
           if (vis) {
             vis.falling = true;
@@ -1399,33 +1455,18 @@
             vis.toY = ev.y;
             vis.moveT = 1;
           }
-          if (isFinalBlow && !playedMajorCutInThisTurn) {
-            playedMajorCutInThisTurn = true;
-            this.spawnGeyser(ev.x, ev.y, '#19474C', '#E4FAF6');
-            this.spawnPopup(ev.x, ev.y, '坠渊绝杀!', PALETTE.goldBright, 1.32, 54);
-            await this.playStarRailCutIn({
-              title: '墨渊 · 沉锋',
-              subtitle: 'ABYSS EXECUTION · CLEARED',
-              gx: ev.x,
-              gy: ev.y,
-              accent: '#7AF0CE',
-              secondary: '#F8DC88',
-              pan,
-            });
-          } else {
-            this.audio.playAbyss(pan);
-            if (u && ev.targetId !== 'player' && typeof this.audio.playEnemyVoice === 'function') {
-              this.audio.playEnemyVoice(u.type, 'die', { pan, chance: 0.72 });
-            }
-            this.triggerHitstop(0.055);
-            this.spawnGeyser(ev.x, ev.y, '#19474C', '#E4FAF6');
-            this.spawnRipple(ev.x, ev.y, this.tw * 1.35, '#DDF4F0', -2, 4.5);
-            this.spawnRipple(ev.x, ev.y, this.tw * 0.88, '#66B9B4', -1, 3.0);
-            this.spawnParticles(ev.x, ev.y, 14, '#DDF4F0', 135, [2.4, 5.2], 8, 'ink');
-            this.spawnParticles(ev.x, ev.y, 10, '#1C484D', 120, [2.8, 5.8], 10, 'ink');
-            this.spawnPopup(ev.x, ev.y, '坠渊!', PALETTE.vermilion, 1.26, 48);
-            await this._wait(340);
+          this.audio.playAbyss(pan);
+          if (u && ev.targetId !== 'player' && typeof this.audio.playEnemyVoice === 'function') {
+            this.audio.playEnemyVoice(u.type, 'die', { pan, chance: 0.72 });
           }
+          this.triggerHitstop(0.055);
+          this.spawnGeyser(ev.x, ev.y, '#19474C', '#E4FAF6');
+          this.spawnRipple(ev.x, ev.y, this.tw * 1.35, '#DDF4F0', -2, 4.5);
+          this.spawnRipple(ev.x, ev.y, this.tw * 0.88, '#66B9B4', -1, 3.0);
+          this.spawnParticles(ev.x, ev.y, 14, '#DDF4F0', 135, [2.4, 5.2], 8, 'ink');
+          this.spawnParticles(ev.x, ev.y, 10, '#1C484D', 120, [2.8, 5.8], 10, 'ink');
+          this.spawnPopup(ev.x, ev.y, '坠渊!', PALETTE.vermilion, 1.26, 48);
+          await this._wait(340);
           if (u) u.hp = 0;
         } else if (ev.type === 'block') {
           const pan = this._tilePan(ev.x, ev.y);
@@ -1479,48 +1520,28 @@
           const u = this._findDisplayUnit(ev.targetId);
           killCombo++;
           const isBossKill = Boolean(u && u.type === 'boss');
-          const isFinalClearKill = ev.targetId !== 'player' && floorClearedThisTurn && countLivingEnemies() <= 1;
-          const isKeyKill = isBossKill || isFinalClearKill || Boolean(ev.friendlyFire) || killCombo >= 2;
-
-          if (isKeyKill && !playedMajorCutInThisTurn && ev.targetId !== 'player') {
-            playedMajorCutInThisTurn = true;
-            const cutSpec = isBossKill
-              ? { title: '镇魔 · 破阵', subtitle: 'BOSS VANQUISHED · FINAL BLOW', accent: '#FFE694', secondary: '#E64E3D' }
-              : ev.friendlyFire
-              ? { title: '借刀 · 诛心', subtitle: 'FRIENDLY FIRE · EXECUTION', accent: '#F8DC88', secondary: '#E64E3D' }
-              : isFinalClearKill
-              ? { title: '绝尘 · 清阵', subtitle: 'SANCTUARY CLEARED · FINISHER', accent: '#7AF0CE', secondary: '#F8DC88' }
-              : { title: '连斩 · 破军', subtitle: `MULTI-KILL ×${killCombo} · FINISHER`, accent: '#F8DC88', secondary: '#E64E3D' };
-
-            this.spawnDecal(ev.x, ev.y, 'ink', 'rgba(22, 18, 16, 0.5)', 0.68, 3.4);
-            this.spawnParticles(ev.x, ev.y, 14, cutSpec.accent, 115, [2.4, 4.8], 36, 'soul');
-            if (ev.friendlyFire) this.spawnPopup(ev.x, ev.y, '诱杀!', PALETTE.goldBright, 1.34, 104);
-            if (isBossKill && typeof this.audio.playEnemyVoice === 'function') {
-              this.audio.playEnemyVoice('boss', 'die', { pan, force: true });
-            }
-            await this.playStarRailCutIn({ ...cutSpec, gx: ev.x, gy: ev.y, pan });
-          } else {
-            this.audio.playKill(killCombo - 1, pan);
-            if (u && ev.targetId !== 'player' && typeof this.audio.playEnemyVoice === 'function') {
-              this.audio.playEnemyVoice(u.type, 'die', { pan, force: isBossKill, chance: isBossKill ? 1.0 : 0.58 });
-            }
-            this.triggerHitstop(0.06);
-            this.triggerScreenFlash(ev.friendlyFire ? '#FFEAA8' : '#F8F2E4', 0.16, 0.13, 'full');
-            this.spawnStarburst(ev.x, ev.y, ev.friendlyFire ? '#FFF1B2' : '#FFF8EA', 46, 8, 38);
-            this.spawnDecal(ev.x, ev.y, 'ink', 'rgba(22, 18, 16, 0.48)', 0.64, 3.2);
-            this.spawnRipple(ev.x, ev.y, this.tw * 1.35, ev.friendlyFire ? PALETTE.goldBright : PALETTE.inkDeep, 8, 4);
-            this.spawnParticles(ev.x, ev.y, 16, PALETTE.inkDeep, 175, [2.6, 6.2], 32, 'ink');
-            this.spawnParticles(ev.x, ev.y, 12, ev.friendlyFire ? PALETTE.goldBright : '#B2F5E0', 110, [2.2, 4.4], 36, 'soul');
-            if (ev.friendlyFire) {
-              this.spawnPopup(ev.x, ev.y, '诱杀!', PALETTE.goldBright, 1.32, 104);
-            }
-            await this._wait(220);
+          // A full illustration belongs to the first ultimate. Kills stay on the board.
+          this.audio.playKill(killCombo - 1, pan);
+          if (u && ev.targetId !== 'player' && typeof this.audio.playEnemyVoice === 'function') {
+            this.audio.playEnemyVoice(u.type, 'die', { pan, force: isBossKill, chance: isBossKill ? 1.0 : 0.58 });
           }
+          this.triggerHitstop(0.06);
+          this.triggerScreenFlash(ev.friendlyFire ? '#FFEAA8' : '#F8F2E4', 0.16, 0.13, 'full');
+          this.spawnStarburst(ev.x, ev.y, ev.friendlyFire ? '#FFF1B2' : '#FFF8EA', 46, 8, 38);
+          this.spawnDecal(ev.x, ev.y, 'ink', 'rgba(22, 18, 16, 0.48)', 0.64, 3.2);
+          this.spawnRipple(ev.x, ev.y, this.tw * 1.35, ev.friendlyFire ? PALETTE.goldBright : PALETTE.inkDeep, 8, 4);
+          this.spawnParticles(ev.x, ev.y, 16, PALETTE.inkDeep, 175, [2.6, 6.2], 32, 'ink');
+          this.spawnParticles(ev.x, ev.y, 12, ev.friendlyFire ? PALETTE.goldBright : '#B2F5E0', 110, [2.2, 4.4], 36, 'soul');
+          if (ev.friendlyFire) {
+            this.spawnPopup(ev.x, ev.y, '诱杀!', PALETTE.goldBright, 1.32, 104);
+          }
+          await this._wait(ultimate ? 92 : 180);
           if (u) u.hp = 0;
         } else if (ev.type === 'enemy_attack') {
           this._setActingUnit(ev.enemyId);
           const pan = this._tilePan(ev.fromX, ev.fromY);
           const attacker = this._findDisplayUnit(ev.enemyId);
+          if (attacker?.type==='brute') attacker.shieldDir={dx:ev.dx,dy:ev.dy};
           // Clear pre-attack telegraph anticipation so player sees WHO is attacking WHERE!
           this.activeTelegraphFlash = { tiles: ev.tiles, alpha: 1 };
           if (attacker && typeof this.audio.playEnemyVoice === 'function') {
@@ -1613,6 +1634,7 @@
           await this._wait(110);
           const u = this._findDisplayUnit(ev.enemyId);
           if (u) {
+            if (u.type==='brute') u.shieldDir={dx:ev.toX-ev.fromX,dy:ev.toY-ev.fromY};
             u.x = ev.toX;
             u.y = ev.toY;
           }
@@ -1639,7 +1661,7 @@
           this.spawnStarburst(ev.x, ev.y, '#FFF6C4', 52, 8, 34);
           this.spawnParticles(ev.x, ev.y, 18, '#FFE58A', 180, [2.2, 4.8], 30, 'soul');
           const gains = [ev.momentumGain && `战意+${ev.momentumGain}`, ev.shieldGain && `盾+${ev.shieldGain}`];
-          this.spawnPopup(ev.x, ev.y, ['夺天元', ...gains].filter(Boolean).join(' '), '#FFE58A', 1.18, 102);
+          this.spawnPopup(ev.x, ev.y, [ev.well ? '活砚' : '夺天元', ...gains].filter(Boolean).join(' '), '#FFE58A', 1.18, 102);
           await this._wait(250);
         } else if (ev.type === 'star_stolen') {
           this.displayState.board[ev.y][ev.x] = TILE.FLOOR;
@@ -1673,6 +1695,12 @@
           await this._wait(200);
         } else if (ev.type === 'flank_break') {
           const pan = this._tilePan(ev.x, ev.y);
+          const guard = this._findDisplayUnit(ev.targetId);
+          if (guard?.type==='brute' && guard.shieldDir) {
+            this._inkEffect('break',{...ev, dir:guard.shieldDir},490);
+            guard.shieldDir=null;
+            this.audio.playBlock(pan);
+          }
           this.audio.playFriendlyFire(pan);
           this.triggerHitstop(0.048);
           this.spawnStarburst(ev.x, ev.y, '#FFF2A8', 48, 8, 42);
@@ -1692,11 +1720,11 @@
           await this._wait(420);
         } else if (ev.type === 'brilliant_extra_turn') {
           const pan = this._tilePan(ev.x, ev.y);
-          this.audio.playSynergy(pan);
-          this.triggerScreenFlash('#FFF2B8', 0.28, 0.2, 'full');
+          this.audio.playFlourish?.(3,pan);
+          this._inkEffect('brilliant',{trace},750);
           this.spawnRipple(ev.x, ev.y, this.tw * 2.4, '#FFE58A', 10, 5.5);
           this.spawnParticles(ev.x, ev.y, 24, '#FFE58A', 210, [2.4, 5.2], 32, 'soul');
-          this.showPhaseBanner(`神之一手 · 再动！`, ev.reason || 'EXTRA TURN', '#FFE58A', 1.05);
+          this.showPhaseBanner('神之一手', ev.reason || '再动', '#ffe2a5', .76);
           if (typeof this.audio.playHeroVoice === 'function') {
             this.audio.playHeroVoice(heroId, 'brilliant', { pan, force: true });
           }
@@ -1912,6 +1940,194 @@
       });
     }
 
+    _drawInkEffects(ctx) {
+      const now=performance.now();
+      this.inkEffects=this.inkEffects.filter((fx)=>now-fx.start<fx.ms);
+      for (const {kind,data:ev,start,ms} of this.inkEffects) {
+        const t=(now-start)/ms;
+        ctx.save();
+        ctx.globalAlpha=Math.min(1,t*9,(1-t)*5);
+        if (kind==='ultimate') this._drawUltimateField(ctx,ev,t);
+        else if (kind==='brilliant' || kind==='finish') this._drawFlourish(ctx,ev.trace,t,kind==='finish');
+        else this._drawImpact(ctx,kind,ev,t);
+        ctx.restore();
+      }
+    }
+
+    _drawImpact(ctx,kind,ev,t) {
+      const p=this.tileCenter(ev.x,ev.y), s=this.tw;
+      if (kind==='sleeve' || kind==='shove') {
+        const pull=kind==='sleeve';
+        const a=this.tileCenter(ev.sideX,ev.sideY,14);
+        const b=this.tileCenter(ev.fromX,ev.fromY,14);
+        ctx.translate(a.x,a.y);ctx.rotate(Math.atan2(b.y-a.y,b.x-a.x));
+        if (!pull) ctx.rotate(Math.PI);
+        const dist=Math.hypot(b.x-a.x,b.y-a.y);
+        for (let i=0;i<8;i++) {
+          const v=i/7-.5, q=1-(1-t)**3;
+          ctx.strokeStyle=i===2 || i===6 ? '#f9cf7f':'#113335cc';
+          ctx.lineWidth=s*(i===3 ? .17 : .046);
+          ctx.beginPath();
+          if (pull) {
+            ctx.moveTo(dist*(q-.65),v*s);
+            ctx.bezierCurveTo(dist*q*.54,-s*(1+v),dist*q*1.34,s*v*2,dist*q,s*v*.28);
+          } else {
+            ctx.moveTo(dist*(q-.7),s*v*1.45);
+            ctx.lineTo(dist*(q-.2*Math.abs(v)),s*v*1.76);
+          }
+          ctx.stroke();
+        }
+        return;
+      }
+      ctx.translate(p.x,p.y);
+      if (kind==='break') {
+        ctx.translate(ev.dir.dx*s*.7, s*(ev.dir.dy*.55-.9));
+        for (let i=0;i<12;i++) {
+          ctx.save();
+          ctx.translate((hash2(i,6)-.5)*s*3*t,s*(2*t*t-t*(.7+hash2(i,8)*1.5)));
+          ctx.rotate(i+t*8);ctx.fillStyle=i%2?'#274a48':'#906230';ctx.strokeStyle='#ffe098';
+          ctx.beginPath();ctx.moveTo(0,-s*.23);ctx.lineTo(s*.14,s*.19);ctx.lineTo(-s*.2,s*.09);ctx.closePath();ctx.fill();ctx.stroke();
+          ctx.restore();
+        }
+        return;
+      }
+      ctx.scale(1,.64);
+      const q=ev.type==='ink_spawn' ? 1-t:t;
+      for (let i=0;i<24;i++) {
+        const a=i*2.4+q*4, r=s*(1-q)*(1+hash2(i,13)*.9);
+        ctx.strokeStyle=i%4 ? '#613d73':'#fbe298';ctx.lineWidth=s*(i%4 ? .085:.042);
+        ctx.beginPath();ctx.arc(0,0,r,a,a+.68);ctx.stroke();
+      }
+      if (ev.type==='ink_seal' && t>.42) {
+        ctx.rotate(Math.PI/4);ctx.strokeStyle='#ffe29c';ctx.lineWidth=2.6;
+        ctx.strokeRect(-s*.62,-s*.62,1.24*s,1.24*s);
+        ctx.strokeRect(-s*.46,-s*.46,.92*s,.92*s);
+      }
+    }
+
+    _drawFlourish(ctx,trace,t,finish) {
+      const g=this.boardGeom, s=this.tw;
+      const line=trace.map(({x,y})=>this.tileCenter(x,y,18));
+      const mid=g.topY+g.h*.46;
+      if (!finish) {
+        ctx.save();
+        ctx.globalCompositeOperation='saturation';
+        ctx.globalAlpha*=.68*Math.sin(t*Math.PI);
+        ctx.fillStyle='#777';ctx.fillRect(0,0,this.logicalW,this.logicalH);
+        ctx.restore();
+        for (let i=1;i<line.length;i++) {
+          const q=Math.min(1,Math.max(0,t*1.7*(line.length-1)-i+1));
+          const a=line[i-1],b=line[i];
+          ctx.shadowColor='#c37d30';ctx.shadowBlur=6;ctx.strokeStyle='#ffe7a4';ctx.lineWidth=2.45;
+          ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(a.x+(b.x-a.x)*q,a.y+(b.y-a.y)*q);ctx.stroke();
+          if(q===1) { ctx.beginPath();ctx.arc(b.x,b.y,5,0,Math.PI*2);ctx.stroke(); }
+        }
+        this._drawVermilionSeal(ctx,g.cx+g.frontW*.29,mid-s*.75,s,'妙手',(t-.27)*4);
+        return;
+      }
+      const q=Math.min(1,t*2.35);
+      for(let i=0;i<38;i++) {
+        const a=line[i%line.length];
+        const x=g.cx+(hash2(i,66)-.5)*g.frontW*.78;
+        const y=mid+s*(hash2(i,67)-.5)*1.4-(x-g.cx)*.09;
+        ctx.fillStyle='#142624cb';
+        ctx.beginPath();ctx.arc(a.x+(x-a.x)*q,a.y+(y-a.y)*q,s*(.04+hash2(i,68)*.12),0,Math.PI*2);ctx.fill();
+      }
+      if(q===1) {
+        this._brushStroke(ctx,g.cx,mid,g.frontW*.82,s*2.4,Math.min(1,(t-.42)*6));
+        ctx.globalAlpha*=Math.min(1,(t-.42)*7);
+        ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle='#ffe5a4';
+        ctx.font='bold '+s*1.6+'px KaiTi,STKaiti,serif';ctx.fillText('破 阵',g.cx,mid);
+        this._drawVermilionSeal(ctx,g.cx+s*2.86,mid,s*.68,'绝势',(t-.58)*5);
+      }
+    }
+
+    _brushStroke(ctx,x,y,w,h,q) {
+      ctx.save();ctx.translate(x-w*.5,y+w*.044);ctx.rotate(-.088);
+      ctx.beginPath();ctx.rect(-5,-h,w*q+6,h*2);ctx.clip();
+      for(let i=0;i<24;i++) {
+        const v=(hash2(i,41)-.5)*h, off=hash2(i,2)*w*.06;
+        ctx.strokeStyle=i===18?'#ddb668':i%3?'#112020ea':'#192828d9';
+        ctx.lineWidth=i===18?1:h*(.03+hash2(i,7)*.16);
+        ctx.beginPath();ctx.moveTo(off,v*.8);
+        ctx.bezierCurveTo(w*.22,v*1.38,w*.68,v*.93,w-off,v*.36);ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    _drawUltimateField(ctx,ev,t) {
+      const g=this.boardGeom, s=this.tw;
+      const origin=this.tileCenter(ev.x,ev.y,20);
+      const targets=ev.targets.map(({x,y})=>this.tileCenter(x,y,18));
+      const burst=Math.max(0,(t-.48)/.52);
+      if (ev.heroId==='frost_guqin') {
+        for (const tile of ev.frozenTiles) {
+          this._traceDiamond(ctx,tile.x,tile.y,1,1,.05);
+          ctx.fillStyle=t<.22 ? '#b3373269':'#a2e3f5ac';ctx.fill();
+          ctx.strokeStyle='#e6fbff';ctx.lineWidth=1.8;ctx.stroke();
+          const p=this.tileCenter(tile.x,tile.y);
+          for (let k=0;k<7;k++) {
+            const a=k*2.4;
+            ctx.save();ctx.translate(p.x+Math.cos(a)*s*burst,p.y+Math.sin(a)*s*burst);
+            ctx.rotate(a+burst*3);ctx.beginPath();ctx.moveTo(0,0);ctx.lineTo(s*.7,0);ctx.lineTo(s*.2,s*.18);ctx.closePath();
+            ctx.fillStyle='#e0faffb5';ctx.fill();ctx.restore();
+          }
+        }
+        for (let k=0;k<6;k++) {
+          const wave=Math.max(0,t-k*.06);
+          ctx.strokeStyle=k%2?'#d9fcff':'#6ebad9';ctx.lineWidth=2;
+          ctx.beginPath();ctx.ellipse(origin.x,origin.y,g.frontW*wave,g.h*.74*wave,0,0,Math.PI*2);ctx.stroke();
+        }
+        for (const p of targets) {
+          const mist=ctx.createRadialGradient(p.x,p.y,0,p.x,p.y,s*1.6);
+          mist.addColorStop(0,'#d4f2ffd9');mist.addColorStop(1,'#a7def400');ctx.fillStyle=mist;
+          ctx.fillRect(p.x-2*s,p.y-2*s,4*s,4*s);
+          ctx.save();ctx.translate(p.x,p.y);ctx.rotate(t*.5);
+          ctx.strokeStyle='#eefeff';ctx.lineWidth=1.8;
+          for(let k=0;k<6;k++) {
+            ctx.rotate(Math.PI/3);ctx.beginPath();ctx.moveTo(0,0);ctx.lineTo(s,0);
+            ctx.moveTo(s*.76,-s*.23);ctx.lineTo(s*.53,0);ctx.lineTo(s*.76,s*.23);ctx.stroke();
+          }
+          ctx.restore();
+        }
+      } else if (ev.heroId==='ember_artificer') {
+        ctx.save();ctx.globalAlpha*=.44*(1-burst);ctx.fillStyle='#430c11';
+        ctx.fillRect(0,0,this.logicalW,this.logicalH);ctx.restore();
+        for (const p of targets) {
+          ctx.save();ctx.translate(p.x,p.y);
+          const r=s*(t<.48 ? 1.65-2.9*t : .26+1.9*Math.sqrt(burst));
+          for(let i=0;i<9;i++) {
+            ctx.rotate(Math.PI*2/9);
+            ctx.beginPath();ctx.moveTo(0,0);
+            ctx.quadraticCurveTo(-r*.37,-r*.46,0,-r);
+            ctx.quadraticCurveTo(r*.38,-r*.46,0,0);
+            ctx.strokeStyle='#ffca74';ctx.lineWidth=1.4;ctx.fillStyle=i%2?'#c23720cb':'#781924cf';ctx.fill();ctx.stroke();
+          }
+          ctx.fillStyle='#ffe7a3';ctx.beginPath();ctx.arc(0,0,s*(.12+burst*.43),0,Math.PI*2);ctx.fill();
+          ctx.restore();
+        }
+      } else {
+        ctx.save();ctx.globalCompositeOperation='saturation';ctx.fillStyle='#777';
+        ctx.globalAlpha*=.85;ctx.fillRect(0,0,this.logicalW,this.logicalH);ctx.restore();
+        for (let i=0;i<60;i++) {
+          const p=targets[i%targets.length] || origin;
+          ctx.fillStyle='#101c1daf';ctx.beginPath();
+          ctx.arc(p.x+(hash2(i,1)-.5)*s*3*t,p.y+(hash2(i,2)-.5)*s*3*t,s*hash2(i,3)*.18,0,Math.PI*2);ctx.fill();
+        }
+        this._brushStroke(ctx,g.cx,g.topY+g.h*.48,g.frontW*1.07,s*.95,Math.min(1,t*1.94));
+        for(const p of targets) {
+          ctx.strokeStyle='#ffe295';ctx.lineWidth=2.2;
+          ctx.beginPath();ctx.moveTo(p.x-s*burst,p.y+s*burst);
+          ctx.lineTo(p.x+s*.2*burst,p.y-s*.22*burst);ctx.lineTo(p.x-s*.13*burst,p.y-s*.15*burst);
+          ctx.lineTo(p.x+s*burst,p.y-s*1.2*burst);ctx.stroke();
+        }
+      }
+    }
+
+    _inkEffect(kind, data, ms) {
+      this.inkEffects.push({kind,data,ms,start:performance.now()});
+    }
+
     render() {
       const ctx = this.ctx;
       ctx.clearRect(0, 0, this.logicalW, this.logicalH);
@@ -1976,6 +2192,7 @@
       // 7. Combat slashes, starbursts, lightning, tethers, projectiles, particles, popups & seasonal weather
       this._drawEffects(ctx);
       this._drawSeasonalWeather(ctx, skin);
+      this._drawInkEffects(ctx);
 
       ctx.restore();
 
@@ -2061,6 +2278,21 @@
         c.fillStyle = i % 8 ? '#fff8e52d' : '#b0873f93';
         c.fillRect(x, y, .55 + hash2(i, 21) * 3, .45 + hash2(i, 84));
       }
+      // Hairline crazing at the boundaries of irregular glaze cells.
+      const cell = 36;
+      const point = (x,y) => [(x + hash2(x,y,15)*.65)*cell, (y + hash2(x,y,32)*.65)*cell];
+      for (let y=-1; y<13; y++) for (let x=-1; x<13; x++) {
+        const [u,v] = point(x,y);
+        for (const [a,b] of [point(x+1,y), point(x,y+1)]) {
+          if (hash2(a,v) < .28) continue;
+          const k = hash2(x,b)*.48 + .2;
+          c.beginPath(); c.moveTo(u,v);
+          c.lineTo(u+(a-u)*k + hash2(x,v)*7-3,v+(b-v)*k-4+hash2(y,a)*8);
+          c.lineTo(a,b);
+          c.strokeStyle = '#17473722'; c.lineWidth = .65; c.stroke();
+          c.save(); c.translate(.55,.65); c.strokeStyle = '#fffbe252'; c.stroke(); c.restore();
+        }
+      }
       return texture;
     }
 
@@ -2090,8 +2322,11 @@
           if (tile === TILE.ABYSS) this._drawPerspectiveAbyssTile(ctx, st, x, y, skin);
           if (tile === TILE.THUNDER) this._drawThunderInlay(ctx, x, y);
           if (tile === TILE.STAR) this._drawStarEyeInlay(ctx, x, y);
+          if (tile === TILE.INKWELL) this._drawInkwell(ctx, x, y, false);
         }
       }
+      for (const rift of st.inkRifts || []) this._drawInkwell(ctx, rift.x, rift.y, true);
+      this._drawGlazeLight(ctx, st);
       ctx.save();
       this._traceDiamond(ctx, 0, 0, BOARD_SIZE);
       ctx.clip();
@@ -2101,6 +2336,72 @@
         }
       }
       ctx.restore();
+    }
+
+    _drawInkwell(ctx, x, y, open) {
+      const p = this.tileCenter(x,y), t = this.reduceMotion?.matches ? 0 : this.time;
+      const s = this.tw * this._depthScale(y+.5) / 25;
+      ctx.save();
+      ctx.translate(p.x,p.y); ctx.scale(s,s*.79);
+      const ink = ctx.createRadialGradient(-3,-5,1,0,0,23);
+      ink.addColorStop(0, '#1b142e'); ink.addColorStop(.72,'#583968'); ink.addColorStop(1,'#241b33');
+      ctx.fillStyle = ink; ctx.strokeStyle = '#72482c'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(0,0,open ? 22 : 20,0,Math.PI*2); ctx.fill();
+      if (!open) ctx.stroke();
+      ctx.lineWidth = 1.35; ctx.strokeStyle = '#ffdf98'; ctx.stroke();
+      for (let i=0; i<3; i++) {
+        ctx.beginPath();
+        for (let j=0;j<=36;j++) {
+          const angle = t*(open ? -1.65 : .36) + i*2.094 + j*.13;
+          const radius = open ? 23 - j*.52 : 19 - j*.185;
+          ctx.lineTo(Math.cos(angle)*radius,Math.sin(angle)*radius);
+        }
+        ctx.lineWidth = i===0 ? 2 : 1.3;
+        ctx.strokeStyle = i===0 ? '#f2ce89' : '#cba0d8'; ctx.stroke();
+      }
+      if (!open) {
+        ctx.fillStyle = '#ffe7ae'; ctx.font = 'bold 17px KaiTi, SimSun, serif';
+        ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText('砚',0,.8);
+      } else {
+        ctx.setLineDash([3,6]); ctx.lineDashOffset=t*7;
+        ctx.strokeStyle='#502d63';ctx.lineWidth=2.4;ctx.beginPath();ctx.arc(0,0,25,0,Math.PI*2);ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    _drawGlazeLight(ctx, st) {
+      const g = this.boardGeom, t = this.reduceMotion?.matches ? 0 : this.time;
+      const stage = st.flourish || 0;
+      ctx.save();
+      this._traceDiamond(ctx,0,0,BOARD_SIZE);
+      ctx.clip();
+      const offset = Math.sin(t * Math.PI / 8.5) * g.frontW*.57;
+      const shade = ctx.createLinearGradient(g.cx - g.frontW*.64 + offset,g.topY,
+        g.cx + g.frontW*.4 + offset,g.botY);
+      shade.addColorStop(0,'#11323700'); shade.addColorStop(.42,'#1129330e');
+      shade.addColorStop(.84,'#0f2f3200'); shade.addColorStop(1,'#fffcde09');
+      ctx.fillStyle = shade; ctx.fillRect(0,g.topY,this.logicalW,g.h);
+      ctx.restore();
+      if (stage < 1) return;
+      ctx.save();
+      this._traceDiamond(ctx,0,0,BOARD_SIZE,0,-.046);
+      ctx.strokeStyle = stage===1 ? '#ffdb929e' : '#ffe6a8';
+      ctx.shadowColor='#f8b551';ctx.shadowBlur=4+stage;ctx.lineWidth=1.45;ctx.stroke();
+      if (stage>=2) {
+        this._traceDiamond(ctx,0,0,BOARD_SIZE,0,-.185);
+        ctx.setLineDash([35,8,5,11,12,45]);ctx.lineDashOffset=-t*15;
+        ctx.strokeStyle='#ffefbf';ctx.lineWidth=1.8;ctx.stroke();
+        this._traceDiamond(ctx,0,0,BOARD_SIZE,0,-.085);
+        ctx.lineDashOffset=t*17;ctx.strokeStyle='#182d30c9';ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    _lampHeat(x,y) {
+      const t = this.reduceMotion?.matches ? 0 : this.time;
+      const phase = x*3+y*5;
+      return .91 + Math.min(3,this.displayState?.flourish || 0)*.11 +
+        .07*Math.sin(t*5.2+phase) + .035*Math.sin(t*11.3+phase*2);
     }
 
     _paintStoneTable(ctx, st, skin) {
@@ -2185,6 +2486,19 @@
         ctx.lineWidth = width;
         ctx.stroke();
       }
+      // Brushing follows each rail, with most of the wear near the corners.
+      const cornersOuter = [tl,tr,br,bl];
+      for (const [i,p] of cornersOuter.entries()) {
+        const q = cornersOuter[(i+1)%4];
+        ctx.save(); ctx.translate(p.x,p.y); ctx.rotate(Math.atan2(q.y-p.y,q.x-p.x));
+        const len = Math.hypot(q.x-p.x,q.y-p.y);
+        for (let j=0; j<84; j++) {
+          const u=hash2(i,j,7);
+          ctx.fillStyle=j%3 ? '#ffeec94e' : '#351f124c';
+          ctx.fillRect((len-16)*(j%2 ? u*u : 1-u*u),hash2(j,i,32)*3.6,2+hash2(i,j,41)*14,.46);
+        }
+        ctx.restore();
+      }
       for (const [i,p] of [tl,tr,br,bl].entries()) {
         ctx.save();
         ctx.translate(p.x,p.y);
@@ -2241,6 +2555,10 @@
             ctx.fillStyle = 'rgba(136,225,255,.27)';
             ctx.fill();
           }
+          const bevel=ctx.createLinearGradient(p.top.x,p.top.y,p.left.x,p.left.y);
+          bevel.addColorStop(0,'#132f3638'); bevel.addColorStop(.09,'#19423803');
+          bevel.addColorStop(.84,'#fcfdf000'); bevel.addColorStop(1,'#ffffe747');
+          ctx.fillStyle=bevel;ctx.fill();
           ctx.beginPath();
           ctx.moveTo(p.left.x,p.left.y);ctx.lineTo(p.top.x,p.top.y);ctx.lineTo(p.right.x,p.right.y);
           ctx.strokeStyle = '#fffef3db';ctx.lineWidth = 1.4;ctx.stroke();
@@ -2406,7 +2724,7 @@
 
     _drawLanternPool(ctx,x,y) {
       const p = this.tileCenter(x,y);
-      const glow = .96 + .04 * Math.sin(4*this.time + x + y*2);
+      const glow = this._lampHeat(x,y);
       ctx.save();
       ctx.translate(p.x,p.y);
       ctx.scale(this.tw * 3.3 * glow, this.th * 2.7 * glow);
@@ -2458,7 +2776,21 @@
       ctx.translate(0,-height*.23);
       ctx.fillStyle=water;
       ctx.fillRect(cx-width,a.y,width*2,height);
-      const time = this.time*.69 + x*.65 + y*.83;
+      const time = (this.reduceMotion?.matches ? 0 : this.time*.42) + x*.65 + y*.83;
+      for (let lane=0;lane<5;lane++) {
+        ctx.beginPath();
+        for (let k=-16;k<=16;k++) {
+          const flow = Math.sin(k*.21+time+lane*.5)*.045 + Math.sin(time*.6-k*.12)*.05;
+          ctx.lineTo(cx+width*k/32,cy+height*((lane-2)*.12+flow));
+        }
+        ctx.lineWidth=1.4+lane*.65; ctx.strokeStyle=lane%2 ? '#04192154' : '#98d4d21b'; ctx.stroke();
+      }
+      ctx.beginPath();
+      for(let j=0;j<52;j++) {
+        const a=time*1.5+j*.196, r=width*(.16-j*.00285);
+        ctx.lineTo(cx+width*.21+Math.cos(a)*r,cy+height*.16+Math.sin(a)*r*.54);
+      }
+      ctx.strokeStyle='#a1deda85';ctx.lineWidth=1;ctx.stroke();
       for (let i=0; i<3; i++) {
         const wave = (time*.71 + i/3)%1;
         const angle = time+i*2.1;
@@ -3159,6 +3491,7 @@
         }
       }
       for (const act of this.validActions) {
+        if (act.stance) continue;
         const dash = act.type === 'dash', strike = act.type === 'strike' || act.type === 'strike_jar';
         if (this.activeMode === 'dash' ? !dash : !strike && act.type !== 'move' && !(this.dragVisual && dash)) continue;
         if (this._isOpeningSpot(st, act)) continue;
@@ -3183,13 +3516,14 @@
         ctx.stroke();
         if (!strike && act.subkind !== 'swap') {
           ctx.translate(c.x,c.y);
-          const size = dash ? 5+pulse : 4;
+          const canStep = !dash && this.validActions.some((a) => a.stance && a.x===act.x && a.y===act.y);
+          const size = canStep ? 6 : dash ? 5+pulse : 4;
           ctx.rotate(Math.PI*.25);
-          ctx.fillStyle = dash ? '#007064' : '#247960';
+          ctx.fillStyle = canStep ? '#98621f' : dash ? '#007064' : '#247960';
           ctx.fillRect(-size,-size,size*2,size*2);
           ctx.strokeStyle = '#fff6d1';ctx.lineWidth=1;
           ctx.strokeRect(-size,-size,size*2,size*2);
-          if (dash) ctx.strokeRect(-size*.45,-size*.45,size*.9,size*.9);
+          if (dash || canStep) ctx.strokeRect(-size*.45,-size*.45,size*.9,size*.9);
         }
         ctx.restore();
       }
@@ -3460,7 +3794,7 @@
     _drawStoneLanternPillar(ctx, x, y) {
       const foot = this.tileCenter(x, y, 0);
       const sprite = this.sprites.blender_pillar || this.sprites.prop_lantern;
-      const flicker = 0.88 + 0.12 * Math.sin(this.time * 7.5 + x * 3 + y * 5);
+      const flicker = this._lampHeat(x,y);
 
       const scale = this._depthScale(y+.5);
       const targetH = this.tw * 2.85 * scale;
@@ -3580,6 +3914,11 @@
       // Warm flickering amber sanctuary lantern glow halo
       ctx.save();
       const glowY = foot.y - targetH * .30;
+      const h = this.tw*.29*flicker;
+      ctx.fillStyle='#ffdc8b';ctx.beginPath();ctx.moveTo(foot.x,glowY-h);
+      ctx.bezierCurveTo(foot.x+h*.57,glowY,foot.x+h*.28,glowY+h*.36,foot.x,glowY+h*.38);
+      ctx.bezierCurveTo(foot.x-h*.5,glowY+h*.28,foot.x-h*.3,glowY-h*.34,foot.x,glowY-h);
+      ctx.fill();
       const glowGrad = ctx.createRadialGradient(foot.x, glowY, 2, foot.x, glowY, this.tw * 0.96 * flicker);
       glowGrad.addColorStop(0, 'rgba(255, 214, 128, 0.45)');
       glowGrad.addColorStop(0.5, 'rgba(255, 166, 68, 0.16)');
@@ -3609,9 +3948,10 @@
       ctx.translate(ground.x+radius*.12,ground.y+radius*.14);
       ctx.scale(radius*1.42,radius*.67);
       const shadow = ctx.createRadialGradient(0,0,0,0,0,1);
-      shadow.addColorStop(0,'rgba(15,20,22,.79)');
-      shadow.addColorStop(.52,'rgba(18,23,21,.48)');
-      shadow.addColorStop(1,'rgba(22,28,21,0)');
+      shadow.addColorStop(0,'#102224f7');
+      shadow.addColorStop(.42,'#0d1e20b3');
+      shadow.addColorStop(.72,'#10272844');
+      shadow.addColorStop(1,'#11242200');
       ctx.globalAlpha *= Math.max(.2,1-(vis.z||0)/72);
       ctx.fillStyle=shadow;
       ctx.fillRect(-1,-1,2,2);
@@ -3666,17 +4006,9 @@
         }
       }
       if (!ghost && unit.type === 'brute' && unit.shieldDir) {
-        const ang = Math.atan2(unit.shieldDir.dy * 0.55, unit.shieldDir.dx);
-        ctx.save();
-        ctx.strokeStyle = '#FFE07A';
-        ctx.shadowColor = '#FFBF3F';
-        ctx.shadowBlur = 7;
-        ctx.lineWidth = 3.8;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.ellipse(0, 1, 22.5, 11.2, 0, ang - 0.85, ang + 0.85);
-        ctx.stroke();
-        ctx.restore();
+        const a = Math.atan2(unit.shieldDir.dy,unit.shieldDir.dx);
+        ctx.beginPath();ctx.ellipse(0,2,24,13,0,a-.67,a+.67);
+        ctx.lineWidth=3;ctx.strokeStyle='#ffda7c';ctx.stroke();
       }
       ctx.restore();
     }
@@ -3734,7 +4066,7 @@
         ? '#ac3224'
         : '#40352d';
       if (close) {
-        ctx.translate(-w*.34,-4);
+        ctx.translate(unit.shieldDir?.dx === -1 ? w*.37 : -w*.34,-4);
         badge(label,0,-6,fill);
         ctx.translate(0,2);
         ctx.rotate(Math.PI/2);
@@ -3749,6 +4081,84 @@
       for (let i=0; i<unit.maxHp; i++) {
         ctx.fillStyle=i<unit.hp ? color : '#5b5249';
         ctx.fillRect(1.5+i*stride,-2.25,Math.max(1,stride-1.1),4.5);
+      }
+      ctx.restore();
+    }
+
+    _drawIronShield(ctx, dir, foot, h) {
+      // Screen-space orientation is independent of the mirrored body sprite.
+      const {dx,dy} = dir;
+      const sway = this.reduceMotion?.matches ? 0 : Math.sin(this.time*2.7)*.45;
+      ctx.save();
+      ctx.translate(foot.x + dx*h*.31, foot.y - h*(dy<0 ? .79 : dy>0 ? .22 : .34));
+      ctx.scale(h/62,h/62); ctx.translate(0,sway);
+      if (dx) ctx.transform(dx*.70,-.18,.09*dx,1,0,0);
+      if (dy<0) ctx.scale(1,.82);
+      const plate = new Path2D('M-14 -13 L0 -18 L14 -13 L12 6 Q11 13 0 19 Q-11 13 -12 6 Z');
+      ctx.fillStyle='#272827';ctx.strokeStyle='#392916';ctx.lineWidth=4;ctx.fill(plate);ctx.stroke(plate);
+      const metal = ctx.createLinearGradient(-14,-7,13,9);
+      ['#a0834c','#fae6a6','#925a24','#edc674','#74502f'].forEach((v,i)=>metal.addColorStop(i/4,v));
+      ctx.strokeStyle=metal;ctx.lineWidth=2.7;ctx.stroke(plate);
+      ctx.scale(.84,.84);ctx.fillStyle='#1a3e42';ctx.fill(plate);ctx.lineWidth=1;ctx.stroke(plate);
+      ctx.fillStyle='#537068';ctx.fill(new Path2D('M0 -17 L-13 -12 L-10 5 L0 16 Z'));
+      ctx.fillStyle=metal;ctx.fill(new Path2D('M0 -17 L3 -4 L10 0 L3 3 L0 17 L-3 3 L-10 0 L-3 -4 Z'));
+      ctx.fillStyle='#8f3827';ctx.beginPath();ctx.arc(0,0,3.3,0,Math.PI*2);ctx.fill();ctx.stroke();
+      for (const x of [-9,9]) for (const y of [-10,6]) {
+        ctx.fillStyle='#ffe1a2';ctx.beginPath();ctx.arc(x,y,1.5,0,Math.PI*2);ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    _drawKingWheel(ctx,foot,h,stance) {
+      ctx.save();ctx.translate(foot.x,foot.y-h*.55);ctx.scale(h/72,h/72);
+      const bishop=stance==='bishop';
+      if (bishop) ctx.rotate(Math.PI/4);
+      ctx.lineWidth=2;ctx.strokeStyle='#755022';ctx.beginPath();ctx.arc(0,0,30,0,Math.PI*2);ctx.stroke();
+      ctx.lineWidth=1.4;ctx.strokeStyle='#ffdb82';ctx.stroke();
+      ctx.setLineDash(bishop ? [4,3] : [10,2]);
+      ctx.lineDashOffset=this.reduceMotion?.matches ? 0 : this.time*(bishop ? -6 : 5);
+      ctx.beginPath();ctx.arc(0,0,26,0,Math.PI*2);ctx.stroke();ctx.setLineDash([]);
+      for(let i=0;i<4;i++) {
+        ctx.rotate(Math.PI/2);ctx.fillStyle='#8c3426';ctx.lineWidth=1.7;
+        ctx.beginPath();ctx.moveTo(0,-38);ctx.lineTo(5,-29);ctx.lineTo(0,-21);ctx.lineTo(-5,-29);ctx.closePath();ctx.fill();ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    _drawLocalIntent(ctx, unit, key, h, w) {
+      const t = this.reduceMotion?.matches ? 0 : this.time;
+      const attack = unit.intent?.type === 'attack';
+      ctx.save();ctx.scale(w,h);
+      if (key === 'hero') {
+        const q = (t*.33)%1;
+        if (q<.42) {
+          const k=q/.42;
+          ctx.globalAlpha*=Math.sin(k*Math.PI);
+          ctx.translate(-.02+.48*k,-.58-.22*k);
+          ctx.strokeStyle='#e1ffff';ctx.lineWidth=.018;ctx.beginPath();ctx.moveTo(-.085,.038);ctx.lineTo(.085,-.038);
+          ctx.moveTo(0,-.061);ctx.lineTo(0,.061);ctx.stroke();
+        }
+      } else if (key==='hero_frost') {
+        ctx.strokeStyle='#edffff';ctx.lineWidth=.015;
+        for (let i=0;i<6;i++) {
+          const q=(t*.43+i*.29)%1;
+          ctx.globalAlpha=Math.sin(q*Math.PI)*.84;ctx.beginPath();
+          ctx.arc((i%2?1:-1)*(.16+q*.33),-.36-.39*q+i*.03,.012+.011*q,0,Math.PI*2);ctx.stroke();
+        }
+      } else if (key==='hero_ember' || key==='cinder' || (key==='archer' && attack)) {
+        const archer=key==='archer', fire=key==='hero_ember';
+        ctx.translate(archer ? .39 : fire ? .24 : 0, archer ? -.59 : fire ? -.52 : -.48);
+        const heat=.72+.24*Math.sin(t*(attack?8:4));
+        const rad = (archer ? .116 : fire ? .14 : attack ? .23 : .145) * heat;
+        const glow=ctx.createRadialGradient(0,0,0,0,0,rad);
+        glow.addColorStop(0,'#ffe2a1');glow.addColorStop(.4,archer?'#d32c18':'#e95216');
+        glow.addColorStop(1,'#b6261000');ctx.fillStyle=glow;ctx.fillRect(-rad,-rad,rad*2,rad*2);
+        if (archer) {
+          ctx.fillStyle='#bc291a';ctx.beginPath();ctx.moveTo(.08,0);ctx.lineTo(-.04,-.04);ctx.lineTo(-.04,.04);ctx.closePath();ctx.fill();
+        } else {
+          ctx.lineWidth=.018;ctx.strokeStyle=attack?'#ffe6a2':'#ff9d51';
+          ctx.beginPath();ctx.moveTo(-.11,-.08);ctx.lineTo(-.052,0);ctx.lineTo(0,-.032);ctx.lineTo(.05,.09);ctx.stroke();
+        }
       }
       ctx.restore();
     }
@@ -3789,11 +4199,19 @@
       }
 
       if (!vis.falling) this._drawPieceBase(ctx, unit, vis, ground, foot, isGhost);
+      const solid = !isGhost && !vis.falling;
+      const shield = solid && unit.type === 'brute' && unit.shieldDir;
+      if (solid && isBoss) this._drawKingWheel(ctx,foot,targetH,unit.stance);
+      if (shield && shield.dy<0) this._drawIronShield(ctx,shield,foot,targetH);
 
       // 2. Full-body illustrated sprite anchored smoothly at feet
       ctx.save();
       ctx.translate(foot.x + hitJitterX, foot.y - targetH * .038);
       if (vis.tilt) ctx.rotate(vis.tilt);
+      if (solid && unit.type === 'striker' && unit.intent?.steps >= 2 && !this.isAnimating) {
+        const lean = Math.sign(unit.intent.toX-unit.x) || vis.facing || 1;
+        ctx.rotate(lean*(.108+(this.reduceMotion?.matches ? 0 : .022*Math.sin(this.time*4))));
+      }
       ctx.scale((vis.facing || 1) * scaleX, scaleY);
 
       if (img) {
@@ -3821,7 +4239,23 @@
         if (isAlly && !isGhost) {
           ctx.filter = 'hue-rotate(148deg) saturate(1.18) brightness(1.1)';
         }
+        if (solid) {
+          const board = this.displayState.board;
+          for (const d of C.DIRS) {
+            const tile = board[unit.y+d.dy]?.[unit.x+d.dx];
+            if (tile!==TILE.PILLAR && tile!==TILE.ABYSS) continue;
+            const warm = tile===TILE.PILLAR;
+            ctx.save();
+            ctx.shadowColor = warm ? '#ffbd68' : '#8ed8de';
+            ctx.shadowBlur=2.7;
+            ctx.shadowOffsetX=d.dx*(vis.facing||1)*2.5;
+            ctx.shadowOffsetY=warm ? d.dy*2 : 2.6;
+            ctx.drawImage(img,-drawW*.5,-targetH*.95,drawW,targetH);
+            ctx.restore();
+          }
+        }
         ctx.drawImage(img, -drawW * 0.5, -targetH * 0.95, drawW, targetH);
+        if (solid && !isAlly && vis.hitFlash<.3) this._drawLocalIntent(ctx,unit,spriteKey,targetH,drawW);
         if (isAlly && !isGhost) {
           ctx.filter = 'none';
         }
@@ -3836,6 +4270,7 @@
         ctx.stroke();
       }
       ctx.restore();
+      if (shield && shield.dy>=0) this._drawIronShield(ctx,shield,foot,targetH);
 
       ctx.restore();
     }
@@ -3944,14 +4379,27 @@
 
       const landing = act.type === 'move' || act.type === 'dash' ? act : st.player;
       const hurt = pv.damageTakenByPlayer > 0;
-      const badges = [];
-      const seen = new Set();
-      const addBadge = (gx, gy, text, bg, z = 96) => {
-        const key = `${gx},${gy}`;
-        if (seen.has(key)) return;
-        seen.add(key);
-        badges.push({ gx, gy, text, bg, z });
+      const jade='#185c51', red='#a32c20', gold='#805112', ink='#5e3d70';
+      const cells = new Map();
+      const add = (pos, label, tone, rank) => {
+        const key = pos.x + ',' + pos.y;
+        if (!cells.has(key)) cells.set(key, { x: pos.x, y: pos.y, items: [] });
+        const items = cells.get(key).items;
+        if (!items.some((v) => v.label === label)) items.push({label,tone,rank});
       };
+      if (act.stance) {
+        const outcome = pv.inkSeal?.hostile ? '封口 +12玉' :
+          pv.friendlyFireHits.some((ev)=>ev.killed) ? '诱杀' :
+          act.stance==='poise' ? '保势得盾' : '';
+        add(landing,C.STANCES[st.stanceId].name,gold,105);
+        if (outcome) add(landing,outcome,pv.inkSeal?.hostile ? ink : gold,101);
+        const enemy = oldEnemyMap.get(act.stanceTargetId);
+        if (enemy) {
+          ctx.save();
+          this._traceDiamond(ctx,enemy.x,enemy.y,1,0,.045);
+          ctx.strokeStyle='#f8d584';ctx.lineWidth=3;ctx.stroke();ctx.restore();
+        }
+      }
 
       // Resolve damage badges against the original pieces. A lethal knockback
       // or chain explosion may move several enemies off their starting tiles.
@@ -3959,61 +4407,76 @@
         for (const hit of pv.playerHits) {
           const unit = oldEnemyMap.get(hit.id);
           if (!unit) continue;
-          const width = this.tw * 1.88 * this._depthScale(unit.y + .5);
           const label = hit.killed ? `斩 −${hit.damage}` : `−${hit.damage}`;
-          this._drawTileBadge(ctx, unit.x, unit.y, label, hit.killed ? '#a32c20' : '#35312a', 14, width);
+          add(unit,label,hit.killed ? gold : red,72);
         }
       }
-      for (const ev of act.type === 'ultimate' ? [] : pv.events) {
-        if (ev.type === 'abyss_drop' && ev.targetId !== 'player') {
-          addBadge(ev.x, ev.y, '坠渊必杀', PALETTE.vermilion, 34);
-        } else if (ev.type === 'jar_explode') {
-          addBadge(ev.x, ev.y, ev.chained ? '连爆' : '爆墨', '#9e4020', 72);
-        } else if (ev.type === 'cinder_chain_boom') {
-          addBadge(ev.x, ev.y, ev.chained ? '连爆' : '殉爆', '#9e4020', 72);
-        } else if (ev.type === 'flank_break') {
-          addBadge(ev.x, ev.y, `破甲 +${ev.bonus || 1}`, '#8d531c', 88);
-        } else if (ev.type === 'enemy_shield_block') {
-          addBadge(ev.x, ev.y, '金盾格挡', '#8A6B2F', 108);
-        } else if (ev.type === 'star_claim') {
-          addBadge(ev.x, ev.y, ev.healed ? '天元 回春' : '夺天元', '#1E6C5F', 88);
-        } else if (ev.type === 'abyss_resist') {
-          addBadge(ev.x, ev.y, '抗渊 -2', PALETTE.gold, 112);
-        } else if (ev.type === 'damage' && ev.friendlyFire) {
-          addBadge(ev.x, ev.y, ev.killed ? '诱杀!' : `误伤 -${ev.amount}`, PALETTE.gold, 98);
-        } else if (ev.type === 'collision') {
-          addBadge(ev.x, ev.y, `相撞 -${ev.dmg}`, PALETTE.gold, 98);
-        } else if (ev.type === 'slam') {
-          addBadge(ev.x, ev.y, `撞击 -${ev.dmg}`, PALETTE.gold, 98);
-        } else if (ev.type === 'kill' && ev.targetId !== 'player') {
-          addBadge(ev.x, ev.y, '斩杀', PALETTE.vermilion, 98);
+      for (const ev of pv.events) {
+        switch(ev.type) {
+          case 'ink_open': add(ev,'活砚',ink,80); break;
+          case 'ink_seal':
+            add(ev, ev.hostile ? (act.stance ? '压伤 −1' : '封口 +12玉') : '以身封口', ink, 90);
+            break;
+          case 'ink_spawn': add(ev,'援卒 2血',ink,90); break;
+          case 'abyss_drop': add(ev,ev.targetId==='player' ? '坠渊' : '坠渊必杀',ev.targetId==='player'?red:gold,85); break;
+          case 'jar_explode': case 'cinder_chain_boom':
+            add(ev,ev.chained ? '连爆' : ev.type==='jar_explode' ? '爆墨' : '殉爆',gold,74); break;
+          case 'flank_break': add(ev,'破甲 +'+ev.bonus,gold,79); break;
+          case 'enemy_shield_block': add(ev,'金盾格挡',red,63); break;
+          case 'star_claim': if (!ev.well) add(ev,ev.healed ? '天元回春' : '夺天元',jade,57); break;
+          case 'abyss_resist': add(ev,'抗渊 −2',gold,65); break;
+          case 'thunder_strike': add(ev,'雷眼 −2',gold,72); break;
+          case 'damage': if (ev.friendlyFire) add(ev,ev.killed?'诱杀':'误伤 −'+ev.amount,gold,89); break;
+          case 'collision': case 'slam': add(ev,(ev.type==='slam'?'撞击':'相撞')+' −'+ev.dmg,gold,68); break;
+          case 'kill': if (!ev.friendlyFire && act.type!=='ultimate') add(ev,'斩杀',gold,54); break;
         }
       }
+      if (hurt) add(landing,(pv.nextState.player.hp<=0?'致命':'失血')+' −'+pv.damageTakenByPlayer,red,120);
+      if (pv.extraTurn) add(landing,'再动',gold,100);
+      if (!hurt && pv.blocks.some((b)=>b.targetId==='player')) add(landing,'格挡',jade,45);
 
-      for (const b of badges) {
-        this._drawTileBadge(ctx, b.gx, b.gy, b.text, b.bg, b.z);
-      }
-
-      // Keep actual HP loss at the chosen square, even after forced movement.
-      // Show it last so a star, collision or explosion badge cannot swallow it.
-      if (hurt) {
-        const risk = pv.nextState.player.hp <= 0 ? '致命' : '受伤';
-        this._drawTileBadge(ctx, landing.x, landing.y, `${risk} −${pv.damageTakenByPlayer}`, '#a32c20', 0);
-      } else if (pv.extraTurn) {
-        this._drawTileBadge(ctx, landing.x, landing.y, '再动', '#21554a', 0);
-      } else if (pv.blocks.length > 0) {
-        this._drawTileBadge(ctx, landing.x, landing.y, '格挡', '#21554a', 0);
+      // Pack the most important cells first. Keep danger at the landing square.
+      const groups = [...cells.values()];
+      for (const group of groups) group.items.sort((a,b)=>b.rank-a.rank);
+      groups.sort((a,b)=>b.items[0].rank-a.items[0].rank);
+      // Reserve the face of each solid piece before stacking outcome labels.
+      const occupied = [st.player, ...(st.allies || []), ...st.enemies].filter((u) => u.hp > 0).map((u) => {
+        const face = this.tileCenter(u.x,u.y,this.tw * getSpriteHeightRatio(u) * .93);
+        return {x:face.x - this.tw * .35, y:face.y-8, w:this.tw * .7, h:16};
+      });
+      for (const {x,y,items} of groups) {
+        const labels=items.slice(0,3).map((item)=>item.label);
+        if (labels.join(' · ').length>15 && labels.length>2) labels.pop();
+        const primary = landing.x===x && landing.y===y;
+        const lift = primary ? (act.stance ? this.tw * .78 : 2) : this.tw * 1.54;
+        this._drawTileBadge(ctx, x, y, labels.join(' · '), items[0].tone, lift, this.tw*5.6, occupied);
       }
     }
 
-    _drawTileBadge(ctx, gx, gy, text, bg, z = 96, maxWidth = Infinity) {
+    _drawTileBadge(ctx, gx, gy, text, bg, z = 96, maxWidth = Infinity, occupied = null) {
       const c = this.tileCenter(gx, gy, z);
       ctx.save();
       ctx.font = '700 11.5px "Noto Sans SC", "Microsoft YaHei", sans-serif';
       const w = Math.min(maxWidth, ctx.measureText(text).width + 14);
       const h = 21;
       const bx = Math.max(8, Math.min(this.logicalW - w - 8, c.x - w * 0.5));
-      const by = Math.max(this.hudTop + 4, Math.min(this.logicalH - this.hudBottom - h - 4, c.y - h * .5));
+      const top=this.hudTop+4, bottom=this.boardGeom.botY+6;
+      let by = Math.max(top, Math.min(bottom, c.y-h*.5));
+      if (occupied) {
+        const base = by;
+        for (let i=0; i<=BOARD_SIZE*3; i++) {
+          const delta = Math.ceil(i/2) * (i%2 ? -24 : 24);
+          const candidate = base + delta;
+          if (candidate<top || candidate>bottom) continue;
+          const overlap = occupied.some((b) => bx < b.x+b.w+2 && bx+w+2 > b.x &&
+            candidate < b.y+b.h+2 && candidate+h+2 > b.y);
+          if (!overlap) {
+            by = candidate;
+            break;
+          }
+        }
+        occupied.push({x:bx, y:by, w, h});
+      }
 
       ctx.fillStyle = bg;
       this._roundRect(ctx, bx, by, w, h, 5);

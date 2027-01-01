@@ -112,6 +112,31 @@
   let currentPreview = null;
   let pinnedEnemyId = null;
   let sealTimer;
+  const stepChoices = document.getElementById('stepChoices');
+  const moreMenu = document.getElementById('moreMenu');
+  const btnMore = document.getElementById('btnMore');
+  function setMore(open) {
+    moreMenu.classList.toggle('hidden', !open);
+    btnMore.setAttribute('aria-expanded', String(open));
+  }
+  btnMore.addEventListener('click', () => {
+    const open = moreMenu.classList.contains('hidden');
+    if (open) {
+      clearArmed();
+      hideToast();
+      dom.codexDrawer.classList.add('hidden');
+    }
+    setMore(open);
+  });
+  moreMenu.addEventListener('click', (e) => {
+    if (e.target.closest('button')) setMore(false);
+  });
+  document.addEventListener('pointerdown', (e) => {
+    if (moreMenu.classList.contains('hidden') || moreMenu.contains(e.target) || btnMore.contains(e.target)) return;
+    setMore(false);
+    if (e.target === dom.canvas) e.stopPropagation();
+  }, true);
+
   let armedAction = null;
   let armedCardType = null;
   let dragState = null;
@@ -295,6 +320,7 @@
   }
 
   function clearArmed() {
+    stepChoices.replaceChildren();
     armedAction = null;
     armedCardType = null;
     currentPreview = null;
@@ -308,6 +334,8 @@
   }
 
   function mountNewState(nextState, introBanner = null) {
+    stepChoices.replaceChildren();
+    setMore(false);
     if (typeof audio.stopAllVoices === 'function') audio.stopAllVoices();
     activeMode = 'default';
     hoverTile = null;
@@ -320,6 +348,8 @@
     selectedRelicId = null;
     dom.canvas.classList.remove('dragging');
 
+    if (!nextState.stats.turns) renderer.ultimateSeen = false;
+    renderer.inkEffects = [];
     state = nextState;
     validActions = E.getValidPlayerActions(state);
     renderer.syncState(state, validActions);
@@ -404,8 +434,35 @@
     return null;
   }
 
-  function isSameAction(a, b) {
-    return Boolean(a && b && a.type === b.type && a.x === b.x && a.y === b.y);
+  const isSameAction = E.isSameAction;
+
+  function stepsAt(action) {
+    if (action?.type !== 'move' || isOpeningSpot(action)) return [];
+    return validActions.filter((a) => a.type === 'move' && a.x === action.x && a.y === action.y);
+  }
+
+  function stepName(action) {
+    if (!action.stance) return '普通步';
+    const dir = action.stanceDir;
+    const side = dir && C.DIRS.find((d) => d.dx === dir.dx && d.dy === dir.dy);
+    return (side ? side.label + ' · ' : '') + C.STANCES[state.stanceId].name;
+  }
+
+  function showStepChoices(action) {
+    const steps = stepsAt(action);
+    if (steps.length < 2 || dragState) return;
+    for (const step of steps) {
+      const selected = isSameAction(step, action);
+      const seal = document.createElement('button');
+      seal.type = 'button';
+      seal.textContent = stepName(step);
+      seal.className = step.stance ? 'gold-step' : 'plain-step';
+      seal.setAttribute('aria-pressed', String(selected));
+      seal.title = (step.stance ? C.STANCES[state.stanceId].desc : '普通移动') + ' · 再点施放';
+      seal.setAttribute('aria-label', stepName(step) + (selected && armedAction ? '，确认落子' : '，预演'));
+      seal.addEventListener('click', () => playOrPreview(step, true));
+      stepChoices.append(seal);
+    }
   }
 
   function toggleDashMode() {
@@ -455,6 +512,7 @@
       dragVisual: null,
       aiBeacon: null,
     });
+    stepChoices.replaceChildren();
     dom.readoutBar.classList.add('idle');
     markRibbon(null);
     const playback = renderer.playTurnResult(prevState, result, showMoveSeal);
@@ -474,8 +532,9 @@
     syncModalForPhase();
     syncMusicForState();
 
-    if (state.phase === 'player' && hoverTile) {
-      updateHoverForTile(hoverTile);
+    if (state.phase === 'player') {
+      if (hoverTile) updateHoverForTile(hoverTile);
+      else if (state.inkRifts?.length) hideToast();
     }
   }
 
@@ -532,13 +591,14 @@
           x: res.action.x,
           y: res.action.y,
           type: res.action.type,
-          tag: res.action.type === 'pulse' ? '✦ 荐·震掌' : res.action.type === 'guard' ? '✦ 荐·静守' : '✦ 军师荐',
+          tag: res.action.stance ? stepName(res.action) : res.action.type === 'pulse' ? '✦ 荐·震掌' : res.action.type === 'guard' ? '✦ 荐·静守' : '✦ 军师荐',
         },
       });
     }
   }
 
   function showToast(headline, tags = [], tone = '') {
+    stepChoices.replaceChildren();
     dom.readoutBar.classList.remove('idle', 'tone-safe', 'tone-gold', 'tone-danger');
     if (tone) dom.readoutBar.classList.add(`tone-${tone}`);
     dom.readoutHeadline.textContent = headline;
@@ -557,6 +617,12 @@
   }
 
   function hideToast() {
+    stepChoices.replaceChildren();
+    if (inMatch && state.phase === 'player' && state.inkRifts?.length && activeMode === 'default') {
+      const due = state.inkRifts.some((r) => r.turnsLeft === 0);
+      showToast('活砚涌墨', [{ text: due ? '下次敌动前封口 · 压敌得 12 玉，空位出援兵' : '再动不计时 · 敌动一次后可封口', tone: 'ink' }], 'gold');
+      return;
+    }
     if (inMatch && state.phase === 'player' && state.floor === 1 && !state.stats.turns &&
         !state.usedOpeningShift && activeMode === 'default' && state.mode !== 'puzzle' && state.mode !== 'ai_custom') {
       const hint = state.openingSpots?.some(isOpeningSpot)
@@ -578,7 +644,10 @@
   function showMoveSeal(ev) {
     let title;
     switch (ev.type) {
-      case 'star_claim': title = '天元一击'; break;
+      case 'star_claim': title = ev.well ? '活砚涌墨' : '天元一击'; break;
+      case 'stance_step': title = C.STANCES[state.stanceId]?.name; break;
+      case 'ink_seal': title = ev.hostile ? '封口压杀 · +12玉' : '以身封口'; break;
+      case 'ink_spawn': title = '援兵入阵'; break;
       case 'flank_break': title = '妙手破甲'; break;
       case 'kill':
         if (ev.friendlyFire) title = '借刀诱杀';
@@ -606,7 +675,10 @@
     const tags = [];
 
     if (act.type === 'move') {
-      headline = `步移（${['一', '二', '三', '四', '五', '六'][act.x]}·${['甲', '乙', '丙', '丁', '戊', '己'][act.y]}）`;
+      headline = act.stance ? stepName(act) : '步移 · ' + '一二三四五六'[act.x] + '甲乙丙丁戊己'[act.y];
+      if (pv.inkSeal?.hostile) headline += ' · 封口 +12玉';
+      else if (pv.friendlyFireHits.some((hit) => hit.killed)) headline += ' · 诱杀';
+      else if (act.stance === 'poise') headline += ' · 保势得盾';
     } else if (act.type === 'strike_jar') {
       headline = '劈碎爆墨坛';
       tags.push({ text: E.hasRelic(state, 'burning_jar') ? '十字 3 伤并击退' : '十字 2 伤并击退', tone: 'gold' });
@@ -641,15 +713,19 @@
       const fatal = pv.nextState.player.hp <= 0;
       tags.unshift({ text: `${fatal ? '致命' : '失血'} −${pv.damageTakenByPlayer}`, tone: 'red' });
     } else {
-      tags.push({ text: pv.blocks.length ? '格挡无伤' : '无伤', tone: 'jade' });
+      tags.push({ text: pv.blocks.some((b) => b.targetId === 'player') ? '格挡无伤' : '无伤', tone: 'jade' });
     }
-    if (confirmHint && !ultimate) tags.unshift({ text: '再点确认', tone: 'gold' });
+    if (pv.inkSeal && !(act.type === 'move' && pv.inkSeal.hostile)) {
+      tags.push({ text: pv.inkSeal.hostile ? '封口 +12玉' : '以身封口', tone: 'ink' });
+    }
+    if (pv.reinforcement) tags.push({ text: '涌出援卒', tone: 'ink' });
+    if (confirmHint && !ultimate && !stepsAt(act).some((a) => a.stance)) tags.unshift({ text: '再点确认', tone: 'gold' });
     if (pv.extraTurn) tags.push({ text: '神之一手 · 再动', tone: 'gold' });
     if (pv.starClaimed) {
       const star = pv.events.find((ev) => ev.type === 'star_claim');
       const gained = star.shieldGain;
       const heal = star.healed;
-      tags.push({ text: `夺星 · 战意${star.momentum}/3${gained > 0 ? ' 盾+' + gained : ''}${heal ? ' 回血+1' : ''}`, tone: 'gold' });
+      tags.push({ text: `${star.well ? '活砚' : '夺星'} · 战意${star.momentum}/3${gained > 0 ? ' 盾+' + gained : ''}${heal ? ' 回血+1' : ''}`, tone: star.well ? 'ink' : 'gold' });
     }
     if (pv.chainBlast) tags.push({ text: '爆墨连爆', tone: 'gold' });
     else if (pv.cinderChainBooms.length) tags.push({ text: '火傀殉爆', tone: 'gold' });
@@ -662,7 +738,9 @@
     if (pv.abyssDrops.some((e) => e.targetId === 'player')) tags.unshift({ text: '坠渊', tone: 'red' });
     if (!ultimate) {
       if (pv.abyssDrops.some((e) => state.enemies.some((enemy) => e.targetId === enemy.id))) tags.push({ text: '坠渊必杀', tone: 'gold' });
-      if (pv.friendlyFireHits.length) tags.push({ text: `诱敌误伤 ×${pv.friendlyFireHits.length}`, tone: 'gold' });
+      if (pv.friendlyFireHits.length && !headline.includes('诱杀')) {
+        tags.push({ text: '诱敌误伤 ×' + pv.friendlyFireHits.length, tone: 'gold' });
+      }
       if (pv.killsThisTurn) tags.push({ text: `斩杀 ${pv.killsThisTurn}`, tone: 'jade' });
       if (pv.slams.length) tags.push({ text: `撞击 ×${pv.slams.length}`, tone: 'gold' });
       if (pv.collisions.length) tags.push({ text: `相撞 ×${pv.collisions.length}`, tone: 'gold' });
@@ -678,7 +756,8 @@
         ? 'gold'
         : 'safe';
 
-    showToast(headline, tags.slice(0, 5), tone);
+    showToast(headline, tags.slice(0, stepsAt(act).length > 1 ? 2 : 4), tone);
+    showStepChoices(act);
   }
 
   function markRibbon(id) {
@@ -756,7 +835,9 @@
     }
     if (unit && unit.id !== 'player') return inspectEnemy(unit);
     const t = state.board[tile.y][tile.x];
-    if (t === C.TILE.STAR) {
+    if (t === C.TILE.INKWELL) {
+      showToast('活砚涌墨', [{ text: '战意 +2 · 护盾 +1 · 下手封口', tone: 'ink' }], 'gold');
+    } else if (t === C.TILE.STAR) {
       const extra = !E.hasRelic(state, 'star_blessing') ? '' : state.player.hp < state.player.maxHp ? ' · 回血 1' : ' · 满血再得 2 盾';
       showToast('天元星位', [{ text: '战意 +2 · 护盾 +1' + extra, tone: 'gold' }], 'gold');
     } else if (t === C.TILE.JAR) {
@@ -850,7 +931,7 @@
       return;
     }
 
-    if (isOpeningSpot(tile) && !isSameAction(armedAction, findActionForTile(tile.x, tile.y))) {
+    if (isOpeningSpot(tile)) {
       const shifted = E.shiftOpeningPosition(state, tile.x, tile.y);
       if (shifted) {
         state = shifted;
@@ -881,9 +962,10 @@
       return;
     }
 
-    const action = findActionForTile(tile.x, tile.y);
+    const sameTile = armedAction?.type === 'move' && armedAction.x === tile.x && armedAction.y === tile.y;
+    const action = sameTile ? armedAction : findActionForTile(tile.x, tile.y);
     if (action) {
-      playOrPreview(action, e.pointerType !== 'mouse');
+      playOrPreview(action, e.pointerType !== 'mouse' || stepsAt(action).length > 1);
     } else {
       activeMode = 'default';
       clearArmed();
@@ -999,6 +1081,7 @@
   dom.canvas.addEventListener('pointerup', (e) => finishDrag(e, false));
   dom.canvas.addEventListener('pointercancel', (e) => finishDrag(e, true));
   dom.canvas.addEventListener('pointerleave', (e) => {
+    if (stepChoices.contains(e.relatedTarget)) return;
     if (!dragState && e.pointerType === 'mouse') {
       hoverTile = null;
       updateHoverForTile(null);
@@ -1131,7 +1214,8 @@
   }
 
   function renderRelics() {
-    if (state.relics.length === 0) {
+    const step = C.STANCES[state.stanceId];
+    if (state.relics.length === 0 && !step) {
       dom.relicList.innerHTML = '';
       return;
     }
@@ -1142,6 +1226,14 @@
         return `<span class="relic-coin path-${r.path}" data-tip="${r.name}（${r.tag}）：${r.desc}">${r.glyph}</span>`;
       })
       .join('');
+    if (step && state.mode !== 'puzzle') {
+      const seal = document.createElement('span');
+      seal.className = 'step-status' + (state.stanceUsedThisFloor ? ' spent' : '');
+      seal.textContent = step.name + (state.stanceUsedThisFloor ? ' · 已用' : '');
+      seal.title = step.desc + ' · 每阵一次';
+      dom.relicList.prepend(seal);
+      dom.relicList.scrollLeft = 0;
+    }
   }
 
   function renderActionOrder() {
@@ -1252,6 +1344,7 @@
       if (hint) button.dataset.hint = hint;
       else delete button.dataset.hint;
     }
+    btnMore.disabled = renderer.isAnimating;
     dom.btnRestart.disabled = renderer.isAnimating;
     dom.btnLobby.disabled = renderer.isAnimating;
     const armedUlt = armedCardType === 'ultimate';
@@ -1687,7 +1780,7 @@
     }
 
     dom.modalTitle.textContent = `第 ${state.floor} 阵破 · 择取赐福`;
-    dom.modalSubtitle.textContent = `得分 ${state.score} · 同命途两印共鸣，再点已选印即可铭刻`;
+    dom.modalSubtitle.textContent = state.stanceId ? '同命途两印共鸣 · 再点已选印即可铭刻' : '一印一式 · 首印定本局步法，每阵可用一次';
 
     const canReroll = (state.gold || 0) >= (state.rerollCost || 18) && C.RELICS.length - state.relics.length > 3;
     const canHeal = (state.gold || 0) >= 20 && state.player.hp < state.player.maxHp;
@@ -1702,6 +1795,7 @@
             const stars = '★'.repeat(r.rarity === 3 ? 4 : 3);
             const curCount = syn.counts[r.path] || 0;
             const completesSynergy = curCount === pathInfo.threshold - 1;
+            const step = Object.values(C.STANCES).find((s) => s.path === r.path);
             const isSelected = selectedRelicId === r.id;
             return `
               <button type="button" class="blessing-card path-${r.path} ${isSelected ? 'selected' : ''}" data-relic="${r.id}">
@@ -1714,7 +1808,8 @@
                 <div class="blessing-content">
                   <span class="blessing-path-tag">${r.tag}</span>
                   <h3 class="blessing-name">${r.name}</h3>
-                  <p class="blessing-desc">${r.desc}</p>${buildTip(r)}
+                  <p class="blessing-desc">${r.desc}</p>
+                  ${!state.stanceId && step ? '<p class="step-lesson"><b>' + step.name + '</b>　' + step.desc + '</p>' : buildTip(r)}
                 </div>
               </button>
             `;
@@ -2240,10 +2335,30 @@
       return;
     }
     if (!inMatch || !dom.modalBackdrop.classList.contains('hidden')) return;
+    if (!moreMenu.classList.contains('hidden')) {
+      if (e.key === 'Escape') { setMore(false); btnMore.focus(); }
+      return;
+    }
     if (renderer.isAnimating || state.phase !== 'player') return;
     const key = e.key.toLowerCase();
     if (!dom.codexDrawer.classList.contains('hidden') && !['h', 'escape'].includes(key)) return;
     if (dragState) return;
+
+    if (key === 'shift' && !e.repeat) {
+      const current = armedAction || currentPreview?.action;
+      const steps = stepsAt(current);
+      if (steps.length > 1) {
+        e.preventDefault();
+        const index = steps.findIndex((step) => isSameAction(step, current));
+        playOrPreview(steps[(index + 1) % steps.length], true);
+      }
+      return;
+    }
+    if (key === 'enter' && armedAction?.type === 'move' && !e.repeat && !stepChoices.contains(e.target)) {
+      e.preventDefault();
+      commitAction(armedAction);
+      return;
+    }
 
     if (key === 'q') {
       e.preventDefault();
@@ -2310,7 +2425,7 @@
       );
       if (act && !e.repeat) {
         releaseInspection();
-        playOrPreview(act);
+        playOrPreview(act, stepsAt(act).length > 1);
       }
     }
   });

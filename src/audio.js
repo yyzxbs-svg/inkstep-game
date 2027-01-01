@@ -1052,6 +1052,15 @@
       this.playStrike(pan);
     }
 
+    playFlourish(level, pan = 0) {
+      // Existing combat transients, rising from a soft ring to a closing brush accent.
+      const accent = [null, ['block', .20, .84], ['friendly_fire', .37, .97],
+        ['synergy', .68, 1], ['strike_empowered', .76, .8]][level];
+      if (!accent) return;
+      const [key,gain,rate] = accent;
+      this._playSample(key, {gain,rate,pan});
+    }
+
     playSynergy(pan = 0) {
       this.duckBgm(0.7, 0.1, 0.24);
       if (this._playSample('synergy', { gain: 0.68, jitter: 0.015, pan })) return;
